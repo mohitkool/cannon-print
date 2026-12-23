@@ -125,6 +125,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         statusBadge = findViewById(R.id.statusBadge)
+        findViewById<TextView>(R.id.appTitleText).text = "CleanPrint #${BuildConfig.VERSION_CODE}"
         printerName = findViewById(R.id.printerName)
         printerSub = findViewById(R.id.printerSub)
         previewImage = findViewById(R.id.previewImage)
