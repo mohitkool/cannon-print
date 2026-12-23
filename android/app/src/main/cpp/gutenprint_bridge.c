@@ -134,7 +134,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     stp_set_outdata(v, fp);
     stp_set_errdata(v, &errBuf);
 
-    const char *targetPaper = (pageSize && pageSize[0] && stp_get_papersize_by_name(pageSize)) ? pageSize : "A4";
+    const char *targetPaper = (pageSize && pageSize[0]) ? pageSize : "A4";
     stp_set_string_parameter(v, "PageSize", targetPaper);
     stp_set_string_parameter(v, "PrintingMode", grayscale ? "BW" : "Color");
     stp_set_string_parameter(v, "InputImageType", "RGB");
