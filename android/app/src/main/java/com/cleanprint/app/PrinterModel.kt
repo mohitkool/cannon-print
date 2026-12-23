@@ -31,9 +31,18 @@ data class PrinterTarget(
     }
 }
 
+enum class PageSizeOption(val label: String, val gutenprintName: String, val ippMedia: String) {
+    A4("A4", "A4", "iso_a4_210x297mm"),
+    LETTER("Letter", "Letter", "na_letter_8.5x11in"),
+    PHOTO_4X6("4x6 Photo", "w288h432", "na_index-4x6_4x6in"),
+    PHOTO_5X7("5x7 Photo", "w360h504", "na_5x7_5x7in"),
+    LEGAL("Legal", "Legal", "na_legal_8.5x14in")
+}
+
 data class PrintJobOptions(
     val jobName: String = "CleanPrint Document",
     val copies: Int = 1,
     val grayscale: Boolean = false,
-    val thermalWidthPx: Int = 384 // 384 px = 58mm, 576 px = 80mm
+    val thermalWidthPx: Int = 384, // 384 px = 58mm, 576 px = 80mm
+    val pageSize: PageSizeOption = PageSizeOption.A4
 )

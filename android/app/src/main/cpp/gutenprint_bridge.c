@@ -34,14 +34,28 @@ static stp_image_status_t img_get_row(stp_image_t *image, unsigned char *data, s
     return STP_IMAGE_STATUS_OK;
 }
 
+typedef struct {
+    char msg[512];
+    size_t len;
+} ErrBuf;
+
 static void write_to_file(void *file, const char *buf, size_t bytes) {
     FILE *fp = (FILE *)file;
     if (fp && bytes > 0) fwrite(buf, 1, bytes, fp);
 }
 
-static void err_to_log(void *file, const char *buf, size_t bytes) {
-    (void)file;
-    if (buf && bytes > 0) LOGE("%.*s", (int)bytes, buf);
+static void err_to_log(void *ctx, const char *buf, size_t bytes) {
+    if (buf && bytes > 0) {
+        LOGE("%.*s", (int)bytes, buf);
+        ErrBuf *eb = (ErrBuf *)ctx;
+        if (eb && eb->len < sizeof(eb->msg) - 1) {
+            size_t avail = sizeof(eb->msg) - 1 - eb->len;
+            size_t copy = bytes < avail ? bytes : avail;
+            memcpy(eb->msg + eb->len, buf, copy);
+            eb->len += copy;
+            eb->msg[eb->len] = '\0';
+        }
+    }
 }
 
 JNIEXPORT jint JNICALL
@@ -67,6 +81,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     jint imgW,
     jint imgH,
     jboolean grayscale,
+    jstring jPageSize,
     jstring jOutPath
 ) {
     (void)clazz;
@@ -75,6 +90,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     }
 
     const char *driver = (*env)->GetStringUTFChars(env, jDriver, NULL);
+    const char *pageSize = (*env)->GetStringUTFChars(env, jPageSize, NULL);
     const char *outPath = (*env)->GetStringUTFChars(env, jOutPath, NULL);
 
     const stp_printer_t *printer = stp_get_printer_by_driver(driver);
@@ -83,6 +99,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     }
     if (!printer) {
         (*env)->ReleaseStringUTFChars(env, jDriver, driver);
+        (*env)->ReleaseStringUTFChars(env, jPageSize, pageSize);
         (*env)->ReleaseStringUTFChars(env, jOutPath, outPath);
         return (*env)->NewStringUTF(env, "ERR:Printer driver not found in Gutenprint XML");
     }
@@ -90,6 +107,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     FILE *fp = fopen(outPath, "wb");
     if (!fp) {
         (*env)->ReleaseStringUTFChars(env, jDriver, driver);
+        (*env)->ReleaseStringUTFChars(env, jPageSize, pageSize);
         (*env)->ReleaseStringUTFChars(env, jOutPath, outPath);
         return (*env)->NewStringUTF(env, "ERR:Cannot open output file");
     }
@@ -107,44 +125,52 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     memImg.height = imgH;
     memImg.rgb = (const unsigned char *)rgbBytes;
 
+    ErrBuf errBuf;
+    memset(&errBuf, 0, sizeof(errBuf));
+
     stp_vars_t *v = stp_vars_create_copy(stp_printer_get_defaults(printer));
     stp_set_outfunc(v, write_to_file);
     stp_set_errfunc(v, err_to_log);
     stp_set_outdata(v, fp);
-    stp_set_string_parameter(v, "PageSize", "A4");
+    stp_set_errdata(v, &errBuf);
+
+    const char *targetPaper = (pageSize && pageSize[0] && stp_get_papersize_by_name(pageSize)) ? pageSize : "A4";
+    stp_set_string_parameter(v, "PageSize", targetPaper);
     stp_set_string_parameter(v, "PrintingMode", grayscale ? "BW" : "Color");
+    stp_set_string_parameter(v, "InputImageType", "RGB");
+    stp_set_string_parameter(v, "ChannelBitDepth", "8");
 
-    int left = 0, top = 0, right = 0, bottom = 0;
+    stp_dimension_t left = 0.0, top = 0.0, right = 0.0, bottom = 0.0;
     stp_get_imageable_area(v, &left, &right, &bottom, &top);
-    int areaW = right - left;
-    int areaH = bottom - top;
-    if (areaW <= 0) areaW = 576;
-    if (areaH <= 0) areaH = 820;
+    stp_dimension_t areaW = right - left;
+    stp_dimension_t areaH = bottom - top;
+    if (areaW <= 0.0) areaW = 576.0;
+    if (areaH <= 0.0) areaH = 820.0;
 
-    // Fit image proportionally inside A4 printable bounds (1/72" points)
-    double scaleX = (double)areaW / (double)imgW;
-    double scaleY = (double)areaH / (double)imgH;
+    // Fit image proportionally inside printable bounds (1/72" points)
+    double scaleX = areaW / (double)imgW;
+    double scaleY = areaH / (double)imgH;
     double scale = scaleX < scaleY ? scaleX : scaleY;
-    int drawW = (int)(imgW * scale);
-    int drawH = (int)(imgH * scale);
-    if (drawW < 1) drawW = 1;
-    if (drawH < 1) drawH = 1;
+    stp_dimension_t drawW = (double)imgW * scale;
+    stp_dimension_t drawH = (double)imgH * scale;
+    if (drawW < 1.0) drawW = 1.0;
+    if (drawH < 1.0) drawH = 1.0;
 
     stp_set_width(v, drawW);
     stp_set_height(v, drawH);
-    stp_set_left(v, left + (areaW - drawW) / 2);
-    stp_set_top(v, top + (areaH - drawH) / 2);
+    stp_set_left(v, left + (areaW - drawW) / 2.0);
+    stp_set_top(v, top + (areaH - drawH) / 2.0);
 
-    stp_merge_printvars(v, stp_printer_get_defaults(printer));
-
-    const char *statusMsg = "OK";
+    char finalMsg[600];
     if (!stp_verify(v)) {
-        statusMsg = "ERR:stp_verify failed";
+        snprintf(finalMsg, sizeof(finalMsg), "ERR:stp_verify failed%s%s", errBuf.len ? ": " : "", errBuf.msg);
     } else if (!stp_start_job(v, &memImg.base)) {
-        statusMsg = "ERR:stp_start_job failed";
+        snprintf(finalMsg, sizeof(finalMsg), "ERR:stp_start_job failed%s%s", errBuf.len ? ": " : "", errBuf.msg);
     } else {
         if (!stp_print(v, &memImg.base)) {
-            statusMsg = "ERR:stp_print failed";
+            snprintf(finalMsg, sizeof(finalMsg), "ERR:stp_print failed%s%s", errBuf.len ? ": " : "", errBuf.msg);
+        } else {
+            snprintf(finalMsg, sizeof(finalMsg), "OK");
         }
         stp_end_job(v, &memImg.base);
     }
@@ -153,6 +179,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     fclose(fp);
     (*env)->ReleaseByteArrayElements(env, jRgb24, rgbBytes, JNI_ABORT);
     (*env)->ReleaseStringUTFChars(env, jDriver, driver);
+    (*env)->ReleaseStringUTFChars(env, jPageSize, pageSize);
     (*env)->ReleaseStringUTFChars(env, jOutPath, outPath);
-    return (*env)->NewStringUTF(env, statusMsg);
+    return (*env)->NewStringUTF(env, finalMsg);
 }

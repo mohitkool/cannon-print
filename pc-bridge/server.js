@@ -9,14 +9,24 @@ const { execFile } = require('child_process');
 const PORT = 631;
 const PRINTER_NAME = process.env.PRINTER_NAME || 'Canon G2000 series Printer';
 
+function mapMediaToPaper(media) {
+  const m = String(media || '').toLowerCase();
+  if (m.includes('letter')) return 'Letter';
+  if (m.includes('legal')) return 'Legal';
+  if (m.includes('4x6')) return '4x6';
+  if (m.includes('5x7')) return '5x7';
+  return 'A4';
+}
+
 function parseIppPrintJob(buf) {
   // IPP/1.x header is 8 bytes: verMaj(1) verMin(1) opId(2) reqId(4)
-  if (buf.length < 9) return { reqId: 1, mime: 'application/pdf', copies: 1, grayscale: false, payload: buf };
+  if (buf.length < 9) return { reqId: 1, mime: 'application/pdf', copies: 1, grayscale: false, paperSize: 'A4', payload: buf };
   const reqId = buf.readInt32BE(4);
   let i = 8;
   let mime = 'application/pdf';
   let copies = 1;
   let grayscale = false;
+  let paperSize = 'A4';
 
   while (i < buf.length) {
     const tag = buf[i++];
@@ -33,9 +43,10 @@ function parseIppPrintJob(buf) {
     if (name === 'document-format') mime = valBuf.toString('utf8');
     else if (name === 'copies' && valLen === 4) copies = Math.max(1, valBuf.readInt32BE(0));
     else if (name === 'print-color-mode' && valBuf.toString('utf8') === 'monochrome') grayscale = true;
+    else if (name === 'media') paperSize = mapMediaToPaper(valBuf.toString('utf8'));
   }
 
-  return { reqId, mime, copies, grayscale, payload: buf.slice(i) };
+  return { reqId, mime, copies, grayscale, paperSize, payload: buf.slice(i) };
 }
 
 function buildIppOkResponse(reqId) {
@@ -48,20 +59,22 @@ function buildIppOkResponse(reqId) {
   return out;
 }
 
-function printOnWindows(filePath, copies, grayscale) {
+function printOnWindows(filePath, copies, grayscale, paperSize) {
   return new Promise((resolve, reject) => {
     const script = path.join(__dirname, 'print-win.ps1');
+    const args = [
+      '-NoProfile',
+      '-ExecutionPolicy', 'Bypass',
+      '-File', script,
+      '-FilePath', filePath,
+      '-PrinterName', PRINTER_NAME,
+      '-Copies', String(copies),
+      '-PaperSize', String(paperSize || 'A4'),
+    ];
+    if (grayscale) args.push('-Grayscale');
     execFile(
       'powershell.exe',
-      [
-        '-NoProfile',
-        '-ExecutionPolicy', 'Bypass',
-        '-File', script,
-        '-FilePath', filePath,
-        '-PrinterName', PRINTER_NAME,
-        '-Copies', String(copies),
-        '-Grayscale', grayscale ? '1' : '0',
-      ],
+      args,
       { timeout: 60000 },
       (err, stdout, stderr) => {
         if (err) reject(new Error(stderr || err.message));
@@ -96,8 +109,8 @@ const server = http.createServer((req, res) => {
 
     try {
       fs.writeFileSync(tmpFile, job.payload);
-      console.log(`[${new Date().toLocaleTimeString()}] Job: ${job.mime}, ${job.payload.length} bytes, copies=${job.copies}, bw=${job.grayscale}`);
-      const msg = await printOnWindows(tmpFile, job.copies, job.grayscale);
+      console.log(`[${new Date().toLocaleTimeString()}] Job: ${job.mime}, ${job.payload.length} bytes, copies=${job.copies}, bw=${job.grayscale}, paper=${job.paperSize}`);
+      const msg = await printOnWindows(tmpFile, job.copies, job.grayscale, job.paperSize);
       console.log(`Printed -> ${msg}`);
       const ippOk = buildIppOkResponse(job.reqId);
       res.writeHead(200, { 'Content-Type': 'application/ipp', 'Content-Length': ippOk.length });

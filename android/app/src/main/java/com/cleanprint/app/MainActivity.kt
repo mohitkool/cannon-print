@@ -52,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prevPageBtn: MaterialButton
     private lateinit var nextPageBtn: MaterialButton
     private lateinit var copiesText: TextView
+    private lateinit var pageSizeBtn: MaterialButton
     private lateinit var paperWidthBtn: MaterialButton
     private lateinit var colorModeBtn: MaterialButton
     private lateinit var logText: TextView
@@ -68,6 +69,7 @@ class MainActivity : AppCompatActivity() {
     private var copies = 1
     private var grayscale = false
     private var thermalWidthPx = 384 // 58 mm default
+    private var pageSizeIndex = 0
 
     private var pendingUsbDevice: String? = null
 
@@ -126,6 +128,7 @@ class MainActivity : AppCompatActivity() {
         prevPageBtn = findViewById(R.id.prevPageBtn)
         nextPageBtn = findViewById(R.id.nextPageBtn)
         copiesText = findViewById(R.id.copiesText)
+        pageSizeBtn = findViewById(R.id.pageSizeBtn)
         paperWidthBtn = findViewById(R.id.paperWidthBtn)
         colorModeBtn = findViewById(R.id.colorModeBtn)
         logText = findViewById(R.id.logText)
@@ -192,6 +195,11 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.copiesPlusBtn).setOnClickListener {
             copies = (copies + 1).coerceAtMost(99)
             copiesText.text = copies.toString()
+        }
+        pageSizeBtn.setOnClickListener {
+            val sizes = PageSizeOption.values()
+            pageSizeIndex = (pageSizeIndex + 1) % sizes.size
+            pageSizeBtn.text = sizes[pageSizeIndex].label
         }
         paperWidthBtn.setOnClickListener {
             thermalWidthPx = if (thermalWidthPx == 384) 576 else 384
@@ -504,7 +512,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         statusBadge.text = "Printing..."
-        val options = PrintJobOptions(copies = copies, grayscale = grayscale, thermalWidthPx = thermalWidthPx)
+        val selectedPageSize = PageSizeOption.values()[pageSizeIndex]
+        val options = PrintJobOptions(
+            copies = copies,
+            grayscale = grayscale,
+            thermalWidthPx = thermalWidthPx,
+            pageSize = selectedPageSize
+        )
 
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -549,7 +563,8 @@ class MainActivity : AppCompatActivity() {
                                 context = this@MainActivity,
                                 bitmap = bmpToPrint,
                                 driver = "bjc-PIXMA-G2000",
-                                grayscale = options.grayscale
+                                grayscale = options.grayscale,
+                                pageSize = options.pageSize.gutenprintName
                             ).getOrThrow()
                             try {
                                 UsbPrinterManager.sendFile(this@MainActivity, devName, prnFile, options.copies).getOrThrow()
