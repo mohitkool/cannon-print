@@ -27,6 +27,7 @@ object GutenprintBridge {
         return true
     }
 
+    @Synchronized
     fun renderBitmapToFile(
         context: Context,
         bitmap: Bitmap,
@@ -66,7 +67,7 @@ object GutenprintBridge {
             }
         }
 
-        val outFile = File(context.cacheDir, "canon_job.prn")
+        val outFile = File.createTempFile("canon_job_", ".prn", context.cacheDir)
         val res = nativeRenderToFile(driver, rgb, w, h, grayscale, pageSize, outFile.absolutePath)
         if (!res.startsWith("OK")) error(res)
         if (!outFile.exists() || outFile.length() == 0L) error("Gutenprint produced empty output")

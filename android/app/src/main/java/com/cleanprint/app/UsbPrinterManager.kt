@@ -82,7 +82,9 @@ object UsbPrinterManager {
             if (!manager.hasPermission(dev)) error("USB permission not granted")
 
             val (iface, endpoint) = findBulkOut(dev) ?: error("No bulk-OUT endpoint on USB printer")
+            val bulkIn = findBulkIn(iface)
             val conn = manager.openDevice(dev) ?: error("Could not open USB printer")
+            var totalWritten = 0L
             try {
                 if (!conn.claimInterface(iface, true)) error("Failed to claim USB interface")
                 val buf = ByteArray(16 * 1024)
@@ -91,17 +93,27 @@ object UsbPrinterManager {
                         while (true) {
                             val read = input.read(buf)
                             if (read <= 0) break
-                            val chunk = if (read == buf.size) buf else buf.copyOfRange(0, read)
-                            val written = conn.bulkTransfer(endpoint, chunk, read, 20_000)
-                            if (written < 0) error("USB transfer failed")
+                            var offset = 0
+                            while (offset < read) {
+                                val rem = read - offset
+                                val chunk = if (offset == 0 && rem == buf.size) buf else buf.copyOfRange(offset, read)
+                                val written = conn.bulkTransfer(endpoint, chunk, rem, 20_000)
+                                if (written <= 0) error("USB transfer failed at $totalWritten B (ret=$written)")
+                                offset += written
+                                totalWritten += written
+                            }
                         }
                     }
+                }
+                if (bulkIn != null) {
+                    val ack = ByteArray(512)
+                    conn.bulkTransfer(bulkIn, ack, ack.size, 500)
                 }
             } finally {
                 runCatching { conn.releaseInterface(iface) }
                 conn.close()
             }
-            "Printed via Canon USB OTG (${file.length() / 1024} KB)"
+            "Printed via Canon USB OTG ($totalWritten / ${file.length()} B, ep=0x${endpoint.address.toString(16)})"
         }
 
     private fun isPrinterDevice(dev: UsbDevice): Boolean {
@@ -110,6 +122,16 @@ object UsbPrinterManager {
             if (dev.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_PRINTER) return true
         }
         return false
+    }
+
+    private fun findBulkIn(iface: UsbInterface): UsbEndpoint? {
+        for (e in 0 until iface.endpointCount) {
+            val ep = iface.getEndpoint(e)
+            if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && ep.direction == UsbConstants.USB_DIR_IN) {
+                return ep
+            }
+        }
+        return null
     }
 
     private fun findBulkOut(dev: UsbDevice): Pair<UsbInterface, UsbEndpoint>? {

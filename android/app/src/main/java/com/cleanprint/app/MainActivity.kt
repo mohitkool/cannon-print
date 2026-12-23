@@ -518,6 +518,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val printBtn = findViewById<MaterialButton>(R.id.printBtn)
+        printBtn.isEnabled = false
         statusBadge.text = "Printing..."
         val selectedPageSize = PageSizeOption.values()[pageSizeIndex]
         val options = PrintJobOptions(
@@ -528,7 +530,8 @@ class MainActivity : AppCompatActivity() {
         )
 
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
+            try {
+                val result = withContext(Dispatchers.IO) {
                 when (target.transport) {
                     PrinterTransport.WIFI_IPP -> {
                         val payload = readOrEncodeBytes(uri, bmp, currentMime)
@@ -574,7 +577,12 @@ class MainActivity : AppCompatActivity() {
                                 pageSize = options.pageSize.gutenprintName
                             ).getOrThrow()
                             try {
-                                UsbPrinterManager.sendFile(this@MainActivity, devName, prnFile, options.copies).getOrThrow()
+                                val head = ByteArray(96)
+                                val n = prnFile.inputStream().use { it.read(head) }.coerceAtLeast(0)
+                                val preview = String(head, 0, n, Charsets.ISO_8859_1)
+                                    .replace(Regex("[\\x00-\\x1F\\x7F-\\xFF]"), ".")
+                                val sendMsg = UsbPrinterManager.sendFile(this@MainActivity, devName, prnFile, options.copies).getOrThrow()
+                                "$sendMsg | hdr=$preview"
                             } finally {
                                 runCatching { prnFile.delete() }
                             }
@@ -592,12 +600,15 @@ class MainActivity : AppCompatActivity() {
                     PrinterTransport.SYSTEM_PRINT -> Result.success("Delegated")
                 }
             }
-            result.onSuccess { msg ->
-                statusBadge.text = "Done"
-                log(msg)
-            }.onFailure { err ->
-                statusBadge.text = "Error"
-                log("Print failed: ${err.message}")
+                result.onSuccess { msg ->
+                    statusBadge.text = "Done"
+                    log(msg)
+                }.onFailure { err ->
+                    statusBadge.text = "Error"
+                    log("Print failed: ${err.message}")
+                }
+            } finally {
+                printBtn.isEnabled = true
             }
         }
     }
