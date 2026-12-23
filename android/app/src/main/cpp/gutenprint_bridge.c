@@ -199,6 +199,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     stp_set_string_parameter(v, "PrintingMode", grayscale ? "BW" : "Color");
     stp_set_string_parameter(v, "InputImageType", "RGB");
     stp_set_string_parameter(v, "ChannelBitDepth", "8");
+    stp_set_string_parameter(v, "JobMode", "Job");
 
     // Populate all mandatory driver defaults (MediaType, InputSlot, Resolution, DitherAlgorithm, etc.)
     fill_mandatory_defaults(v);
