@@ -87,6 +87,27 @@ object UsbPrinterManager {
             var totalWritten = 0L
             try {
                 if (!conn.claimInterface(iface, true)) error("Failed to claim USB interface")
+
+                // Drain any pending status bytes and clear any prior halted pipe
+                if (bulkIn != null) {
+                    val stale = ByteArray(512)
+                    while (conn.bulkTransfer(bulkIn, stale, stale.size, 80) > 0) {}
+                }
+                val portStatus = getPortStatus(conn, iface)
+                if (portStatus >= 0) {
+                    if ((portStatus and 0x20) != 0) {
+                        error("Printer out of paper. Load paper and press Resume on printer.")
+                    }
+                    if ((portStatus and 0x08) == 0) {
+                        softReset(conn, iface)
+                        clearHalt(conn, endpoint)
+                        val recheck = getPortStatus(conn, iface)
+                        if (recheck >= 0 && (recheck and 0x08) == 0) {
+                            error("Printer in error state. Load paper / clear jam and press Resume.")
+                        }
+                    }
+                }
+
                 val buf = ByteArray(16 * 1024)
                 repeat(copies.coerceAtLeast(1)) {
                     file.inputStream().use { input ->
@@ -97,8 +118,20 @@ object UsbPrinterManager {
                             while (offset < read) {
                                 val rem = read - offset
                                 val chunk = if (offset == 0 && rem == buf.size) buf else buf.copyOfRange(offset, read)
-                                val written = conn.bulkTransfer(endpoint, chunk, rem, 20_000)
-                                if (written <= 0) error("USB transfer failed at $totalWritten B (ret=$written)")
+                                var written = conn.bulkTransfer(endpoint, chunk, rem, 20_000)
+                                if (written <= 0 && offset == 0 && totalWritten == 0L) {
+                                    // Recover from a previously stalled bulk-OUT pipe and retry once
+                                    clearHalt(conn, endpoint)
+                                    softReset(conn, iface)
+                                    written = conn.bulkTransfer(endpoint, chunk, rem, 20_000)
+                                }
+                                if (written <= 0) {
+                                    clearHalt(conn, endpoint)
+                                    softReset(conn, iface)
+                                    val st = getPortStatus(conn, iface)
+                                    val hint = if (st >= 0 && (st and 0x20) != 0) " (out of paper)" else ""
+                                    error("USB transfer failed at $totalWritten B (ret=$written)$hint")
+                                }
                                 offset += written
                                 totalWritten += written
                             }
@@ -122,6 +155,20 @@ object UsbPrinterManager {
             if (dev.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_PRINTER) return true
         }
         return false
+    }
+
+    private fun getPortStatus(conn: android.hardware.usb.UsbDeviceConnection, iface: UsbInterface): Int {
+        val status = ByteArray(1)
+        val r = conn.controlTransfer(0xA1, 1, 0, iface.id, status, 1, 2000)
+        return if (r == 1) (status[0].toInt() and 0xFF) else -1
+    }
+
+    private fun softReset(conn: android.hardware.usb.UsbDeviceConnection, iface: UsbInterface) {
+        conn.controlTransfer(0x21, 2, 0, iface.id, null, 0, 2000)
+    }
+
+    private fun clearHalt(conn: android.hardware.usb.UsbDeviceConnection, ep: UsbEndpoint) {
+        conn.controlTransfer(0x02, 1, 0, ep.address, null, 0, 2000)
     }
 
     private fun findBulkIn(iface: UsbInterface): UsbEndpoint? {

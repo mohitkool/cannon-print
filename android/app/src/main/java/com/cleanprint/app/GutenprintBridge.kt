@@ -33,7 +33,8 @@ object GutenprintBridge {
         bitmap: Bitmap,
         driver: String = "bjc-PIXMA-G2000",
         grayscale: Boolean = false,
-        pageSize: String = "A4"
+        pageSize: String = "A4",
+        mediaType: String = "Plain"
     ): Result<File> = runCatching {
         if (!ensureReady(context)) error("Gutenprint native library not available")
         // Cap raster input around 1200px wide for fast mobile memory & print speed
@@ -68,7 +69,7 @@ object GutenprintBridge {
         }
 
         val outFile = File.createTempFile("canon_job_", ".prn", context.cacheDir)
-        val res = nativeRenderToFile(driver, rgb, w, h, grayscale, pageSize, outFile.absolutePath)
+        val res = nativeRenderToFile(driver, rgb, w, h, grayscale, pageSize, mediaType, outFile.absolutePath)
         if (!res.startsWith("OK")) error(res)
         if (!outFile.exists() || outFile.length() == 0L) error("Gutenprint produced empty output")
         outFile
@@ -107,6 +108,7 @@ object GutenprintBridge {
         imgH: Int,
         grayscale: Boolean,
         pageSize: String,
+        mediaType: String,
         outPath: String
     ): String
 }

@@ -12,6 +12,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.pdf.PdfRenderer
 import android.hardware.usb.UsbManager
 import android.net.Uri
@@ -57,6 +59,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nextPageBtn: MaterialButton
     private lateinit var copiesText: TextView
     private lateinit var pageSizeBtn: MaterialButton
+    private lateinit var mediaTypeBtn: MaterialButton
+    private lateinit var pageRangeRow: View
+    private lateinit var pageRangeBtn: MaterialButton
+    private lateinit var thermalRow: View
     private lateinit var paperWidthBtn: MaterialButton
     private lateinit var colorModeBtn: MaterialButton
     private lateinit var logText: TextView
@@ -74,6 +80,8 @@ class MainActivity : AppCompatActivity() {
     private var grayscale = false
     private var thermalWidthPx = 384 // 58 mm default
     private var pageSizeIndex = 0
+    private var mediaTypeIndex = 0
+    private var pageRangeSpec = "All"
 
     private var pendingUsbDevice: String? = null
 
@@ -134,6 +142,10 @@ class MainActivity : AppCompatActivity() {
         nextPageBtn = findViewById(R.id.nextPageBtn)
         copiesText = findViewById(R.id.copiesText)
         pageSizeBtn = findViewById(R.id.pageSizeBtn)
+        mediaTypeBtn = findViewById(R.id.mediaTypeBtn)
+        pageRangeRow = findViewById(R.id.pageRangeRow)
+        pageRangeBtn = findViewById(R.id.pageRangeBtn)
+        thermalRow = findViewById(R.id.thermalRow)
         paperWidthBtn = findViewById(R.id.paperWidthBtn)
         colorModeBtn = findViewById(R.id.colorModeBtn)
         logText = findViewById(R.id.logText)
@@ -207,6 +219,12 @@ class MainActivity : AppCompatActivity() {
             pageSizeIndex = (pageSizeIndex + 1) % sizes.size
             pageSizeBtn.text = sizes[pageSizeIndex].label
         }
+        mediaTypeBtn.setOnClickListener {
+            val types = MediaTypeOption.values()
+            mediaTypeIndex = (mediaTypeIndex + 1) % types.size
+            mediaTypeBtn.text = types[mediaTypeIndex].label
+        }
+        pageRangeBtn.setOnClickListener { showPageRangeDialog() }
         paperWidthBtn.setOnClickListener {
             thermalWidthPx = if (thermalWidthPx == 384) 576 else 384
             paperWidthBtn.text = if (thermalWidthPx == 384) "58 mm" else "80 mm"
@@ -214,6 +232,7 @@ class MainActivity : AppCompatActivity() {
         colorModeBtn.setOnClickListener {
             grayscale = !grayscale
             colorModeBtn.text = if (grayscale) "B&W" else "Color"
+            updatePreviewColorFilter()
         }
 
         findViewById<MaterialButton>(R.id.printBtn).setOnClickListener { startPrint() }
@@ -377,7 +396,20 @@ class MainActivity : AppCompatActivity() {
         printerName.text = target.name
         printerSub.text = target.subtitle()
         statusBadge.text = "Selected"
+        val isThermalCapable = target.transport == PrinterTransport.BLUETOOTH_SPP ||
+            target.transport == PrinterTransport.WIFI_RAW_9100 ||
+            (target.transport == PrinterTransport.USB_OTG && !target.isCanonUsb())
+        thermalRow.visibility = if (isThermalCapable) View.VISIBLE else View.GONE
         log("Selected: ${target.name} (${target.subtitle()})")
+    }
+
+    private fun updatePreviewColorFilter() {
+        if (grayscale) {
+            val cm = ColorMatrix().apply { setSaturation(0f) }
+            previewImage.colorFilter = ColorMatrixColorFilter(cm)
+        } else {
+            previewImage.clearColorFilter()
+        }
     }
 
     private fun loadPdf(uri: Uri) {
@@ -387,6 +419,8 @@ class MainActivity : AppCompatActivity() {
             pdfFd = fd
             pdfRenderer = PdfRenderer(fd)
             pdfPageIndex = 0
+            pageRangeSpec = "All"
+            pageRangeBtn.text = "All"
             currentUri = uri
             currentMime = "application/pdf"
             currentText = null
@@ -394,6 +428,7 @@ class MainActivity : AppCompatActivity() {
             val total = pdfRenderer?.pageCount ?: 1
             prevPageBtn.visibility = if (total > 1) View.VISIBLE else View.GONE
             nextPageBtn.visibility = if (total > 1) View.VISIBLE else View.GONE
+            pageRangeRow.visibility = if (total > 1) View.VISIBLE else View.GONE
             log("Loaded PDF ($total pages)")
         } catch (e: Exception) {
             log("PDF open error: ${e.message}")
@@ -410,6 +445,7 @@ class MainActivity : AppCompatActivity() {
         currentBitmap?.recycle()
         currentBitmap = bmp
         previewImage.setImageBitmap(bmp)
+        updatePreviewColorFilter()
         docSummary.text = "PDF · Page ${pdfPageIndex + 1} / ${renderer.pageCount}"
     }
 
@@ -417,6 +453,7 @@ class MainActivity : AppCompatActivity() {
         closePdf()
         prevPageBtn.visibility = View.GONE
         nextPageBtn.visibility = View.GONE
+        pageRangeRow.visibility = View.GONE
         try {
             val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return
             currentBitmap?.recycle()
@@ -425,11 +462,74 @@ class MainActivity : AppCompatActivity() {
             currentMime = contentResolver.getType(uri) ?: "image/jpeg"
             currentText = null
             previewImage.setImageBitmap(bmp)
+            updatePreviewColorFilter()
             docSummary.text = "Image · ${bmp.width}×${bmp.height}"
             log("Loaded image (${bmp.width}×${bmp.height})")
         } catch (e: Exception) {
             log("Image open error: ${e.message}")
         }
+    }
+
+    private fun showPageRangeDialog() {
+        val total = pdfRenderer?.pageCount ?: 1
+        val choices = arrayOf("All pages (1-$total)", "Current page (${pdfPageIndex + 1})", "Custom range (e.g. 1-3,5)")
+        AlertDialog.Builder(this)
+            .setTitle("Select PDF Pages")
+            .setItems(choices) { _, which ->
+                when (which) {
+                    0 -> {
+                        pageRangeSpec = "All"
+                        pageRangeBtn.text = "All"
+                    }
+                    1 -> {
+                        pageRangeSpec = "${pdfPageIndex + 1}"
+                        pageRangeBtn.text = "Page ${pdfPageIndex + 1}"
+                    }
+                    2 -> {
+                        val input = EditText(this).apply {
+                            hint = "e.g. 1-3,5 (max $total)"
+                            setText(if (pageRangeSpec == "All") "1-$total" else pageRangeSpec)
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("Enter Page Numbers")
+                            .setView(input)
+                            .setPositiveButton("Apply") { _, _ ->
+                                val raw = input.text.toString().trim()
+                                val parsed = parsePageIndices(raw, total)
+                                if (parsed.isNotEmpty()) {
+                                    pageRangeSpec = raw
+                                    pageRangeBtn.text = raw
+                                } else {
+                                    log("Invalid page range: $raw")
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun parsePageIndices(spec: String, total: Int): List<Int> {
+        if (spec.equals("All", ignoreCase = true)) return (0 until total).toList()
+        val out = linkedSetOf<Int>()
+        for (part in spec.split(",")) {
+            val p = part.trim()
+            if (p.isEmpty()) continue
+            if ("-" in p) {
+                val bounds = p.split("-", limit = 2)
+                val start = bounds[0].trim().toIntOrNull() ?: continue
+                val end = bounds[1].trim().toIntOrNull() ?: continue
+                val lo = minOf(start, end).coerceIn(1, total)
+                val hi = maxOf(start, end).coerceIn(1, total)
+                for (n in lo..hi) out.add(n - 1)
+            } else {
+                val n = p.toIntOrNull() ?: continue
+                if (n in 1..total) out.add(n - 1)
+            }
+        }
+        return out.toList()
     }
 
     private fun showTextDialog() {
@@ -522,11 +622,13 @@ class MainActivity : AppCompatActivity() {
         printBtn.isEnabled = false
         statusBadge.text = "Printing..."
         val selectedPageSize = PageSizeOption.values()[pageSizeIndex]
+        val selectedMediaType = MediaTypeOption.values()[mediaTypeIndex]
         val options = PrintJobOptions(
             copies = copies,
             grayscale = grayscale,
             thermalWidthPx = thermalWidthPx,
-            pageSize = selectedPageSize
+            pageSize = selectedPageSize,
+            mediaType = selectedMediaType
         )
 
         scope.launch {
@@ -568,23 +670,51 @@ class MainActivity : AppCompatActivity() {
                             error("USB permission not granted. Re-select USB printer and allow.")
                         }
                         if (target.isCanonUsb()) {
-                            val bmpToPrint = bmp ?: error("No image rendered for Canon G2000")
-                            val prnFile = GutenprintBridge.renderBitmapToFile(
-                                context = this@MainActivity,
-                                bitmap = bmpToPrint,
-                                driver = "bjc-PIXMA-G2000",
-                                grayscale = options.grayscale,
-                                pageSize = options.pageSize.gutenprintName
-                            ).getOrThrow()
-                            try {
-                                val head = ByteArray(96)
-                                val n = prnFile.inputStream().use { it.read(head) }.coerceAtLeast(0)
-                                val preview = String(head, 0, n, Charsets.ISO_8859_1)
-                                    .replace(Regex("[\\x00-\\x1F\\x7F-\\xFF]"), ".")
-                                val sendMsg = UsbPrinterManager.sendFile(this@MainActivity, devName, prnFile, options.copies).getOrThrow()
-                                "$sendMsg | hdr=$preview"
-                            } finally {
-                                runCatching { prnFile.delete() }
+                            val renderer = pdfRenderer
+                            if (currentMime == "application/pdf" && renderer != null) {
+                                val indices = parsePageIndices(pageRangeSpec, renderer.pageCount)
+                                if (indices.isEmpty()) error("No PDF pages selected")
+                                var lastMsg = ""
+                                for ((step, idx) in indices.withIndex()) {
+                                    val page = renderer.openPage(idx)
+                                    val pageBmp = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
+                                    Canvas(pageBmp).drawColor(Color.WHITE)
+                                    page.render(pageBmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                                    page.close()
+                                    try {
+                                        val prnFile = GutenprintBridge.renderBitmapToFile(
+                                            context = this@MainActivity,
+                                            bitmap = pageBmp,
+                                            driver = "bjc-PIXMA-G2000",
+                                            grayscale = options.grayscale,
+                                            pageSize = options.pageSize.gutenprintName,
+                                            mediaType = options.mediaType.gutenprintMatch
+                                        ).getOrThrow()
+                                        try {
+                                            lastMsg = UsbPrinterManager.sendFile(this@MainActivity, devName, prnFile, options.copies).getOrThrow()
+                                        } finally {
+                                            runCatching { prnFile.delete() }
+                                        }
+                                    } finally {
+                                        pageBmp.recycle()
+                                    }
+                                }
+                                "Printed ${indices.size} page(s) (${options.mediaType.label}) · $lastMsg"
+                            } else {
+                                val bmpToPrint = bmp ?: error("No image rendered for Canon G2000")
+                                val prnFile = GutenprintBridge.renderBitmapToFile(
+                                    context = this@MainActivity,
+                                    bitmap = bmpToPrint,
+                                    driver = "bjc-PIXMA-G2000",
+                                    grayscale = options.grayscale,
+                                    pageSize = options.pageSize.gutenprintName,
+                                    mediaType = options.mediaType.gutenprintMatch
+                                ).getOrThrow()
+                                try {
+                                    UsbPrinterManager.sendFile(this@MainActivity, devName, prnFile, options.copies).getOrThrow()
+                                } finally {
+                                    runCatching { prnFile.delete() }
+                                }
                             }
                         } else {
                             val payload = if (currentMime == "application/pdf" && uri != null) {

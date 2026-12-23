@@ -39,10 +39,19 @@ enum class PageSizeOption(val label: String, val gutenprintName: String, val ipp
     LEGAL("Legal", "Legal", "na_legal_8.5x14in")
 }
 
+enum class MediaTypeOption(val label: String, val gutenprintMatch: String) {
+    PLAIN("Plain Paper", "Plain"),
+    GLOSSY("Glossy Photo", "Glossy"),
+    PHOTO_PLUS("Photo Plus Glossy II", "Glossy II"),
+    MATTE("Matte Photo", "Matte"),
+    ENVELOPE("Envelope", "Envelope")
+}
+
 data class PrintJobOptions(
     val jobName: String = "CleanPrint Document",
     val copies: Int = 1,
     val grayscale: Boolean = false,
     val thermalWidthPx: Int = 384, // 384 px = 58mm, 576 px = 80mm
-    val pageSize: PageSizeOption = PageSizeOption.A4
+    val pageSize: PageSizeOption = PageSizeOption.A4,
+    val mediaType: MediaTypeOption = MediaTypeOption.PLAIN
 )

@@ -1,7 +1,9 @@
+#define _GNU_SOURCE
 #include <jni.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <android/log.h>
 #include <gutenprint/gutenprint.h>
 
@@ -114,6 +116,30 @@ static void fill_mandatory_defaults(stp_vars_t *v) {
     stp_parameter_list_destroy(params);
 }
 
+static void apply_matching_string_param(stp_vars_t *v, const char *paramName, const char *wanted) {
+    if (!wanted || !wanted[0]) return;
+    stp_parameter_t desc;
+    stp_describe_parameter(v, paramName, &desc);
+    if (desc.is_active && desc.p_type == STP_PARAMETER_TYPE_STRING_LIST && desc.bounds.str) {
+        int n = stp_string_list_count(desc.bounds.str);
+        const char *matched = NULL;
+        for (int i = 0; i < n; i++) {
+            const stp_param_string_t *opt = stp_string_list_param(desc.bounds.str, i);
+            if (strcasecmp(opt->name, wanted) == 0) {
+                matched = opt->name;
+                break;
+            }
+            if (!matched && (strcasestr(opt->name, wanted) != NULL || (opt->text && strcasestr(opt->text, wanted) != NULL))) {
+                matched = opt->name;
+            }
+        }
+        if (matched) {
+            stp_set_string_parameter(v, paramName, matched);
+        }
+    }
+    stp_parameter_description_destroy(&desc);
+}
+
 JNIEXPORT jint JNICALL
 Java_com_cleanprint_app_GutenprintBridge_nativeInit(JNIEnv *env, jclass clazz, jstring jXmlDir) {
     (void)clazz;
@@ -138,6 +164,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     jint imgH,
     jboolean grayscale,
     jstring jPageSize,
+    jstring jMediaType,
     jstring jOutPath
 ) {
     (void)clazz;
@@ -147,6 +174,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
 
     const char *driver = (*env)->GetStringUTFChars(env, jDriver, NULL);
     const char *pageSize = (*env)->GetStringUTFChars(env, jPageSize, NULL);
+    const char *mediaType = (*env)->GetStringUTFChars(env, jMediaType, NULL);
     const char *outPath = (*env)->GetStringUTFChars(env, jOutPath, NULL);
 
     const stp_printer_t *printer = stp_get_printer_by_driver(driver);
@@ -156,6 +184,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     if (!printer) {
         (*env)->ReleaseStringUTFChars(env, jDriver, driver);
         (*env)->ReleaseStringUTFChars(env, jPageSize, pageSize);
+        (*env)->ReleaseStringUTFChars(env, jMediaType, mediaType);
         (*env)->ReleaseStringUTFChars(env, jOutPath, outPath);
         return (*env)->NewStringUTF(env, "ERR:Printer driver not found in Gutenprint XML");
     }
@@ -164,6 +193,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     if (!fp) {
         (*env)->ReleaseStringUTFChars(env, jDriver, driver);
         (*env)->ReleaseStringUTFChars(env, jPageSize, pageSize);
+        (*env)->ReleaseStringUTFChars(env, jMediaType, mediaType);
         (*env)->ReleaseStringUTFChars(env, jOutPath, outPath);
         return (*env)->NewStringUTF(env, "ERR:Cannot open output file");
     }
@@ -200,6 +230,8 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     stp_set_string_parameter(v, "InputImageType", "RGB");
     stp_set_string_parameter(v, "ChannelBitDepth", "8");
     stp_set_string_parameter(v, "JobMode", "Job");
+
+    apply_matching_string_param(v, "MediaType", mediaType);
 
     // Populate all mandatory driver defaults (MediaType, InputSlot, Resolution, DitherAlgorithm, etc.)
     fill_mandatory_defaults(v);
@@ -260,6 +292,7 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     (*env)->ReleaseByteArrayElements(env, jRgb24, rgbBytes, JNI_ABORT);
     (*env)->ReleaseStringUTFChars(env, jDriver, driver);
     (*env)->ReleaseStringUTFChars(env, jPageSize, pageSize);
+    (*env)->ReleaseStringUTFChars(env, jMediaType, mediaType);
     (*env)->ReleaseStringUTFChars(env, jOutPath, outPath);
     return (*env)->NewStringUTF(env, finalMsg);
 }
