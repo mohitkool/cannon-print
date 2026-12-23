@@ -102,10 +102,15 @@ object IppClient {
         writeAttr(dos, 0x42, "job-name", options.jobName.take(64))
         writeAttr(dos, 0x49, "document-format", mimeType)
 
-        // Job attributes group (tag 0x02) for copies
-        if (options.copies > 1) {
+        // Job attributes group (tag 0x02)
+        if (options.copies > 1 || options.grayscale) {
             dos.writeByte(0x02)
-            writeIntAttr(dos, "copies", options.copies.coerceIn(1, 99))
+            if (options.copies > 1) {
+                writeIntAttr(dos, "copies", options.copies.coerceIn(1, 99))
+            }
+            if (options.grayscale) {
+                writeAttr(dos, 0x44, "print-color-mode", "monochrome")
+            }
         }
 
         // End of attributes tag (0x03)

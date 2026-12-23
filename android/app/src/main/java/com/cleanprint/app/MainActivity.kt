@@ -18,7 +18,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.view.View
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.ImageView
@@ -49,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nextPageBtn: MaterialButton
     private lateinit var copiesText: TextView
     private lateinit var paperWidthBtn: MaterialButton
+    private lateinit var colorModeBtn: MaterialButton
     private lateinit var logText: TextView
 
     private lateinit var wifiDiscovery: WifiPrinterDiscovery
@@ -61,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     private var pdfRenderer: PdfRenderer? = null
     private var pdfPageIndex = 0
     private var copies = 1
+    private var grayscale = false
     private var thermalWidthPx = 384 // 58 mm default
 
     private var pendingUsbDevice: String? = null
@@ -121,6 +127,7 @@ class MainActivity : AppCompatActivity() {
         nextPageBtn = findViewById(R.id.nextPageBtn)
         copiesText = findViewById(R.id.copiesText)
         paperWidthBtn = findViewById(R.id.paperWidthBtn)
+        colorModeBtn = findViewById(R.id.colorModeBtn)
         logText = findViewById(R.id.logText)
 
         wifiDiscovery = WifiPrinterDiscovery(this) { list ->
@@ -162,6 +169,7 @@ class MainActivity : AppCompatActivity() {
             imagePicker.launch(arrayOf("image/*"))
         }
         findViewById<MaterialButton>(R.id.typeTextBtn).setOnClickListener { showTextDialog() }
+        findViewById<MaterialButton>(R.id.printWebBtn).setOnClickListener { showWebPrintDialog() }
 
         prevPageBtn.setOnClickListener {
             if (pdfPageIndex > 0) {
@@ -188,6 +196,10 @@ class MainActivity : AppCompatActivity() {
         paperWidthBtn.setOnClickListener {
             thermalWidthPx = if (thermalWidthPx == 384) 576 else 384
             paperWidthBtn.text = if (thermalWidthPx == 384) "58 mm" else "80 mm"
+        }
+        colorModeBtn.setOnClickListener {
+            grayscale = !grayscale
+            colorModeBtn.text = if (grayscale) "B&W" else "Color"
         }
 
         findViewById<MaterialButton>(R.id.printBtn).setOnClickListener { startPrint() }
@@ -437,6 +449,37 @@ class MainActivity : AppCompatActivity() {
         log("Loaded text (${text.length} chars)")
     }
 
+    private fun showWebPrintDialog() {
+        val input = EditText(this).apply {
+            hint = "https://example.com"
+            setText("https://")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Print Web Page")
+            .setView(input)
+            .setPositiveButton("Open & Print") { _, _ ->
+                val raw = input.text.toString().trim()
+                val url = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
+                if (raw.isEmpty() || url == "https://") return@setPositiveButton
+                val wv = WebView(this).apply {
+                    settings.javaScriptEnabled = false
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, loadedUrl: String) {
+                            val pm = getSystemService(Context.PRINT_SERVICE) as PrintManager
+                            val adapter = view.createPrintDocumentAdapter("CleanPrint-Web")
+                            pm.print("CleanPrint-Web", adapter, PrintAttributes.Builder().build())
+                        }
+                    }
+                }
+                wv.loadUrl(url)
+                log("Loading web page to print: $url")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun startPrint() {
         val target = selectedPrinter ?: run {
             log("Select a printer first.")
@@ -461,7 +504,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         statusBadge.text = "Printing..."
-        val options = PrintJobOptions(copies = copies, thermalWidthPx = thermalWidthPx)
+        val options = PrintJobOptions(copies = copies, grayscale = grayscale, thermalWidthPx = thermalWidthPx)
 
         scope.launch {
             val result = withContext(Dispatchers.IO) {
