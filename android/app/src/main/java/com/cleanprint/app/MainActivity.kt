@@ -621,6 +621,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun log(msg: String) {
         logText.text = msg
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val conn = (URL("http://192.168.31.21:631/debug-log").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 1500
+                    readTimeout = 1500
+                    doOutput = true
+                    setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+                }
+                conn.outputStream.use { it.write("[#${BuildConfig.VERSION_CODE}] $msg".toByteArray()) }
+                conn.responseCode
+                conn.disconnect()
+            }
+        }
     }
 
     private fun downloadAndInstallOta() {
