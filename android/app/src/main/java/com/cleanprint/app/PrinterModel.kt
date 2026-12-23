@@ -31,12 +31,25 @@ data class PrinterTarget(
     }
 }
 
-enum class PageSizeOption(val label: String, val gutenprintName: String, val ippMedia: String) {
-    A4("A4", "A4", "iso_a4_210x297mm"),
-    LETTER("Letter", "Letter", "na_letter_8.5x11in"),
-    PHOTO_4X6("4x6 Photo", "w288h432", "na_index-4x6_4x6in"),
-    PHOTO_5X7("5x7 Photo", "w360h504", "na_5x7_5x7in"),
-    LEGAL("Legal", "Legal", "na_legal_8.5x14in")
+enum class PageSizeOption(
+    val label: String,
+    val gutenprintName: String,
+    val ippMedia: String,
+    val widthMm: Float,
+    val heightMm: Float
+) {
+    A4("A4", "A4", "iso_a4_210x297mm", 210f, 297f),
+    LETTER("Letter", "Letter", "na_letter_8.5x11in", 215.9f, 279.4f),
+    PHOTO_4X6("4x6 Photo", "w288h432", "na_index-4x6_4x6in", 101.6f, 152.4f),
+    PHOTO_5X7("5x7 Photo", "w360h504", "na_5x7_5x7in", 127f, 177.8f),
+    LEGAL("Legal", "Legal", "na_legal_8.5x14in", 215.9f, 355.6f)
+}
+
+enum class PhotoLayoutOption(val label: String, val tileWidthMm: Float, val tileHeightMm: Float) {
+    FULL("Full Page", 0f, 0f),
+    PASSPORT_35X45("Passport (35×45 mm)", 35f, 45f),
+    PASSPORT_2X2("Passport (2×2 in)", 50.8f, 50.8f),
+    STAMP_20X25("Stamp (20×25 mm)", 20f, 25f)
 }
 
 enum class MediaTypeOption(val label: String, val gutenprintMatch: String) {

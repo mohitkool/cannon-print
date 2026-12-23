@@ -14,6 +14,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.hardware.usb.UsbManager
 import android.net.Uri
@@ -60,6 +63,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var copiesText: TextView
     private lateinit var pageSizeBtn: MaterialButton
     private lateinit var mediaTypeBtn: MaterialButton
+    private lateinit var photoLayoutRow: View
+    private lateinit var photoLayoutBtn: MaterialButton
     private lateinit var pageRangeRow: View
     private lateinit var pageRangeBtn: MaterialButton
     private lateinit var thermalRow: View
@@ -73,6 +78,7 @@ class MainActivity : AppCompatActivity() {
     private var currentMime: String = "application/octet-stream"
     private var currentText: String? = null
     private var currentBitmap: Bitmap? = null
+    private var originalPhotoBitmap: Bitmap? = null
     private var pdfFd: ParcelFileDescriptor? = null
     private var pdfRenderer: PdfRenderer? = null
     private var pdfPageIndex = 0
@@ -81,6 +87,7 @@ class MainActivity : AppCompatActivity() {
     private var thermalWidthPx = 384 // 58 mm default
     private var pageSizeIndex = 0
     private var mediaTypeIndex = 0
+    private var photoLayoutIndex = 0
     private var pageRangeSpec = "All"
 
     private var pendingUsbDevice: String? = null
@@ -143,6 +150,8 @@ class MainActivity : AppCompatActivity() {
         copiesText = findViewById(R.id.copiesText)
         pageSizeBtn = findViewById(R.id.pageSizeBtn)
         mediaTypeBtn = findViewById(R.id.mediaTypeBtn)
+        photoLayoutRow = findViewById(R.id.photoLayoutRow)
+        photoLayoutBtn = findViewById(R.id.photoLayoutBtn)
         pageRangeRow = findViewById(R.id.pageRangeRow)
         pageRangeBtn = findViewById(R.id.pageRangeBtn)
         thermalRow = findViewById(R.id.thermalRow)
@@ -218,11 +227,18 @@ class MainActivity : AppCompatActivity() {
             val sizes = PageSizeOption.values()
             pageSizeIndex = (pageSizeIndex + 1) % sizes.size
             pageSizeBtn.text = sizes[pageSizeIndex].label
+            refreshPhotoSheetIfLoaded()
         }
         mediaTypeBtn.setOnClickListener {
             val types = MediaTypeOption.values()
             mediaTypeIndex = (mediaTypeIndex + 1) % types.size
             mediaTypeBtn.text = types[mediaTypeIndex].label
+        }
+        photoLayoutBtn.setOnClickListener {
+            val layouts = PhotoLayoutOption.values()
+            photoLayoutIndex = (photoLayoutIndex + 1) % layouts.size
+            photoLayoutBtn.text = layouts[photoLayoutIndex].label
+            refreshPhotoSheetIfLoaded()
         }
         pageRangeBtn.setOnClickListener { showPageRangeDialog() }
         paperWidthBtn.setOnClickListener {
@@ -414,6 +430,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadPdf(uri: Uri) {
         closePdf()
+        originalPhotoBitmap?.recycle()
+        originalPhotoBitmap = null
+        photoLayoutRow.visibility = View.GONE
         try {
             val fd = contentResolver.openFileDescriptor(uri, "r") ?: return
             pdfFd = fd
@@ -456,18 +475,95 @@ class MainActivity : AppCompatActivity() {
         pageRangeRow.visibility = View.GONE
         try {
             val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return
-            currentBitmap?.recycle()
-            currentBitmap = bmp
+            originalPhotoBitmap?.recycle()
+            originalPhotoBitmap = bmp
+            photoLayoutIndex = 0
+            photoLayoutBtn.text = PhotoLayoutOption.FULL.label
+            photoLayoutRow.visibility = View.VISIBLE
             currentUri = uri
             currentMime = contentResolver.getType(uri) ?: "image/jpeg"
             currentText = null
-            previewImage.setImageBitmap(bmp)
-            updatePreviewColorFilter()
-            docSummary.text = "Image · ${bmp.width}×${bmp.height}"
+            refreshPhotoSheetIfLoaded()
             log("Loaded image (${bmp.width}×${bmp.height})")
         } catch (e: Exception) {
             log("Image open error: ${e.message}")
         }
+    }
+
+    private fun refreshPhotoSheetIfLoaded() {
+        val src = originalPhotoBitmap ?: return
+        val layout = PhotoLayoutOption.values()[photoLayoutIndex]
+        val page = PageSizeOption.values()[pageSizeIndex]
+        if (layout == PhotoLayoutOption.FULL) {
+            if (currentBitmap != null && currentBitmap !== src) currentBitmap?.recycle()
+            currentBitmap = src
+            previewImage.setImageBitmap(src)
+            updatePreviewColorFilter()
+            docSummary.text = "Image · ${src.width}×${src.height}"
+            return
+        }
+        val (sheet, count) = buildPhotoSheetBitmap(src, page, layout)
+        if (currentBitmap != null && currentBitmap !== src) currentBitmap?.recycle()
+        currentBitmap = sheet
+        previewImage.setImageBitmap(sheet)
+        updatePreviewColorFilter()
+        docSummary.text = "${layout.label} · $count photos on ${page.label}"
+    }
+
+    private fun buildPhotoSheetBitmap(
+        src: Bitmap,
+        page: PageSizeOption,
+        layout: PhotoLayoutOption
+    ): Pair<Bitmap, Int> {
+        val pxPerMm = 6.0f // ~152 DPI sheet: crisp print, low RAM
+        val sheetW = (page.widthMm * pxPerMm).toInt().coerceAtLeast(300)
+        val sheetH = (page.heightMm * pxPerMm).toInt().coerceAtLeast(300)
+        val tileW = layout.tileWidthMm * pxPerMm
+        val tileH = layout.tileHeightMm * pxPerMm
+        val margin = 5f * pxPerMm
+        val gap = 3f * pxPerMm
+
+        val cols = (((sheetW - 2 * margin + gap) / (tileW + gap)).toInt()).coerceAtLeast(1)
+        val rows = (((sheetH - 2 * margin + gap) / (tileH + gap)).toInt()).coerceAtLeast(1)
+        val gridW = cols * tileW + (cols - 1) * gap
+        val startX = ((sheetW - gridW) / 2f).coerceAtLeast(margin)
+        val startY = margin
+
+        val out = Bitmap.createBitmap(sheetW, sheetH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        val borderPaint = Paint().apply {
+            color = Color.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+        }
+        val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        // Center-crop source photo to match tile aspect ratio
+        val tileAspect = tileW / tileH
+        val srcAspect = src.width.toFloat() / src.height.toFloat()
+        val srcRect = if (srcAspect > tileAspect) {
+            val cropW = (src.height * tileAspect).toInt()
+            val x0 = (src.width - cropW) / 2
+            Rect(x0, 0, x0 + cropW, src.height)
+        } else {
+            val cropH = (src.width / tileAspect).toInt()
+            val y0 = (src.height - cropH) / 2
+            Rect(0, y0, src.width, y0 + cropH)
+        }
+
+        var count = 0
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                val left = startX + c * (tileW + gap)
+                val top = startY + r * (tileH + gap)
+                val dst = RectF(left, top, left + tileW, top + tileH)
+                canvas.drawBitmap(src, srcRect, dst, imgPaint)
+                canvas.drawRect(dst, borderPaint)
+                count++
+            }
+        }
+        return out to count
     }
 
     private fun showPageRangeDialog() {
@@ -636,12 +732,13 @@ class MainActivity : AppCompatActivity() {
                 val result = withContext(Dispatchers.IO) {
                 when (target.transport) {
                     PrinterTransport.WIFI_IPP -> {
-                        val payload = readOrEncodeBytes(uri, bmp, currentMime)
+                        val useSheet = originalPhotoBitmap != null && photoLayoutIndex != 0
+                        val payload = readOrEncodeBytes(if (useSheet) null else uri, bmp, currentMime)
                         IppClient.printIpp(
                             host = target.host ?: "",
                             port = target.port,
                             resourcePath = target.resourcePath,
-                            mimeType = if (currentMime == "text/plain") "image/jpeg" else currentMime,
+                            mimeType = if (currentMime == "text/plain" || useSheet) "image/jpeg" else currentMime,
                             documentBytes = payload,
                             options = options
                         )
