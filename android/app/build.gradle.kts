@@ -13,9 +13,15 @@ android {
         targetSdk = 34
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionName = "1.0.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
+        val sha = (System.getenv("GITHUB_SHA") ?: "local").take(7)
+        buildConfigField("String", "BUILD_TAG", "\"v$versionName ($sha)\"")
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     signingConfigs {

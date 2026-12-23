@@ -35,13 +35,20 @@ static stp_image_status_t img_get_row(stp_image_t *image, unsigned char *data, s
 }
 
 typedef struct {
+    FILE *fp;
+    size_t bytes_written;
+} OutCtx;
+
+typedef struct {
     char msg[512];
     size_t len;
 } ErrBuf;
 
-static void write_to_file(void *file, const char *buf, size_t bytes) {
-    FILE *fp = (FILE *)file;
-    if (fp && bytes > 0) fwrite(buf, 1, bytes, fp);
+static void write_to_file(void *ctx, const char *buf, size_t bytes) {
+    OutCtx *oc = (OutCtx *)ctx;
+    if (oc && oc->fp && buf && bytes > 0) {
+        oc->bytes_written += fwrite(buf, 1, bytes, oc->fp);
+    }
 }
 
 static void err_to_log(void *ctx, const char *buf, size_t bytes) {
@@ -174,13 +181,17 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     memImg.height = imgH;
     memImg.rgb = (const unsigned char *)rgbBytes;
 
+    OutCtx outCtx;
+    outCtx.fp = fp;
+    outCtx.bytes_written = 0;
+
     ErrBuf errBuf;
     memset(&errBuf, 0, sizeof(errBuf));
 
     stp_vars_t *v = stp_vars_create_copy(stp_printer_get_defaults(printer));
     stp_set_outfunc(v, write_to_file);
     stp_set_errfunc(v, err_to_log);
-    stp_set_outdata(v, fp);
+    stp_set_outdata(v, &outCtx);
     stp_set_errdata(v, &errBuf);
 
     const char *targetPaper = (pageSize && pageSize[0]) ? pageSize : "A4";
@@ -193,12 +204,19 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     fill_mandatory_defaults(v);
     fill_mandatory_defaults(v);
 
+    stp_dimension_t pageW = 0.0, pageH = 0.0;
+    stp_get_media_size(v, &pageW, &pageH);
+    if (pageW > 0.0 && pageH > 0.0) {
+        stp_set_page_width(v, pageW);
+        stp_set_page_height(v, pageH);
+    }
+
     stp_dimension_t left = 0.0, top = 0.0, right = 0.0, bottom = 0.0;
     stp_get_imageable_area(v, &left, &right, &bottom, &top);
     stp_dimension_t areaW = right - left;
     stp_dimension_t areaH = bottom - top;
-    if (areaW <= 0.0) areaW = 576.0;
-    if (areaH <= 0.0) areaH = 820.0;
+    if (areaW <= 0.0) areaW = (pageW > 0.0) ? pageW : 576.0;
+    if (areaH <= 0.0) areaH = (pageH > 0.0) ? pageH : 820.0;
 
     // Fit image proportionally inside printable bounds (1/72" points)
     double scaleX = areaW / (double)imgW;
@@ -220,12 +238,20 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     } else if (!stp_start_job(v, &memImg.base)) {
         snprintf(finalMsg, sizeof(finalMsg), "ERR:stp_start_job failed%s%s", errBuf.len ? ": " : "", errBuf.msg);
     } else {
-        if (!stp_print(v, &memImg.base)) {
+        int printOk = stp_print(v, &memImg.base);
+        stp_end_job(v, &memImg.base);
+        if (!printOk) {
             snprintf(finalMsg, sizeof(finalMsg), "ERR:stp_print failed%s%s", errBuf.len ? ": " : "", errBuf.msg);
+        } else if (outCtx.bytes_written == 0) {
+            snprintf(
+                finalMsg,
+                sizeof(finalMsg),
+                "ERR:0 bytes (img=%dx%d page=%.0fx%.0f area=%.0fx%.0f draw=%.0fx%.0f %s)",
+                imgW, imgH, pageW, pageH, areaW, areaH, drawW, drawH, errBuf.msg
+            );
         } else {
             snprintf(finalMsg, sizeof(finalMsg), "OK");
         }
-        stp_end_job(v, &memImg.base);
     }
 
     stp_vars_destroy(v);

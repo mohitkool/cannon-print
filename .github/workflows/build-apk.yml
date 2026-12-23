@@ -76,6 +76,8 @@ jobs:
         run: |
           gradle assembleRelease --no-daemon --warning-mode summary
           cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/CleanPrint-release.apk
+          SHA7="${GITHUB_SHA::7}"
+          echo "RELEASE_TITLE=CleanPrint v1.0.${GITHUB_RUN_NUMBER} (${SHA7})" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v6
         with:
@@ -86,5 +88,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: CleanPrint Latest Build
+          name: ${{ env.RELEASE_TITLE }}
+          body: "Latest CleanPrint APK build v1.0.${{ github.run_number }} (${{ github.sha }})"
           files: android/app/build/outputs/apk/release/CleanPrint-release.apk

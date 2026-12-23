@@ -136,6 +136,7 @@ class MainActivity : AppCompatActivity() {
         paperWidthBtn = findViewById(R.id.paperWidthBtn)
         colorModeBtn = findViewById(R.id.colorModeBtn)
         logText = findViewById(R.id.logText)
+        log("Build ${BuildConfig.BUILD_TAG} ready.")
 
         wifiDiscovery = WifiPrinterDiscovery(this) { list ->
             lastWifiPrinters = list
