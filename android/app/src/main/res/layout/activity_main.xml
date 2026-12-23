@@ -229,14 +229,36 @@
                     android:text="Web" />
             </LinearLayout>
 
-            <ImageView
-                android:id="@+id/previewImage"
+            <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="220dp"
                 android:layout_marginTop="10dp"
-                android:background="#0B1120"
-                android:contentDescription="Print preview"
-                android:scaleType="fitCenter" />
+                android:background="#0B1120">
+
+                <ImageView
+                    android:id="@+id/previewImage"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="Print preview"
+                    android:scaleType="fitCenter" />
+
+                <TextView
+                    android:id="@+id/pageCheckBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|end"
+                    android:layout_margin="8dp"
+                    android:background="#CC0F172A"
+                    android:paddingStart="10dp"
+                    android:paddingTop="4dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="4dp"
+                    android:text="✓ Selected"
+                    android:textColor="#22C55E"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </FrameLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -400,9 +422,17 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Photo size / layout"
+                    android:text="Photo size"
                     android:textColor="#E2E8F0"
                     android:textSize="14sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/rotatePhotoBtn"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="44dp"
+                    android:layout_marginEnd="6dp"
+                    android:text="Rotate 90°" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/photoLayoutBtn"

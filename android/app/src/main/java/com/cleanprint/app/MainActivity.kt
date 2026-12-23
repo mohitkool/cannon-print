@@ -14,6 +14,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -57,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var printerName: TextView
     private lateinit var printerSub: TextView
     private lateinit var previewImage: ImageView
+    private lateinit var pageCheckBadge: TextView
     private lateinit var docSummary: TextView
     private lateinit var prevPageBtn: MaterialButton
     private lateinit var nextPageBtn: MaterialButton
@@ -64,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pageSizeBtn: MaterialButton
     private lateinit var mediaTypeBtn: MaterialButton
     private lateinit var photoLayoutRow: View
+    private lateinit var rotatePhotoBtn: MaterialButton
     private lateinit var photoLayoutBtn: MaterialButton
     private lateinit var pageRangeRow: View
     private lateinit var pageRangeBtn: MaterialButton
@@ -78,10 +81,13 @@ class MainActivity : AppCompatActivity() {
     private var currentMime: String = "application/octet-stream"
     private var currentText: String? = null
     private var currentBitmap: Bitmap? = null
-    private var originalPhotoBitmap: Bitmap? = null
+    private val originalPhotoBitmaps = mutableListOf<Bitmap>()
+    private var photoPreviewIndex = 0
+    private var photoRotationDeg = 0
     private var pdfFd: ParcelFileDescriptor? = null
     private var pdfRenderer: PdfRenderer? = null
     private var pdfPageIndex = 0
+    private val selectedPdfPages = linkedSetOf<Int>()
     private var copies = 1
     private var grayscale = false
     private var thermalWidthPx = 384 // 58 mm default
@@ -111,8 +117,8 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) loadPdf(uri)
     }
 
-    private val imagePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) loadImage(uri)
+    private val imagePicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) loadImages(uris)
     }
 
     private val btPermLauncher = registerForActivityResult(
@@ -144,6 +150,7 @@ class MainActivity : AppCompatActivity() {
         printerName = findViewById(R.id.printerName)
         printerSub = findViewById(R.id.printerSub)
         previewImage = findViewById(R.id.previewImage)
+        pageCheckBadge = findViewById(R.id.pageCheckBadge)
         docSummary = findViewById(R.id.docSummary)
         prevPageBtn = findViewById(R.id.prevPageBtn)
         nextPageBtn = findViewById(R.id.nextPageBtn)
@@ -151,6 +158,7 @@ class MainActivity : AppCompatActivity() {
         pageSizeBtn = findViewById(R.id.pageSizeBtn)
         mediaTypeBtn = findViewById(R.id.mediaTypeBtn)
         photoLayoutRow = findViewById(R.id.photoLayoutRow)
+        rotatePhotoBtn = findViewById(R.id.rotatePhotoBtn)
         photoLayoutBtn = findViewById(R.id.photoLayoutBtn)
         pageRangeRow = findViewById(R.id.pageRangeRow)
         pageRangeBtn = findViewById(R.id.pageRangeBtn)
@@ -202,17 +210,37 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.printWebBtn).setOnClickListener { showWebPrintDialog() }
 
         prevPageBtn.setOnClickListener {
-            if (pdfPageIndex > 0) {
-                pdfPageIndex--
-                renderPdfPage()
+            if (pdfRenderer != null) {
+                if (pdfPageIndex > 0) {
+                    pdfPageIndex--
+                    renderPdfPage()
+                }
+            } else if (originalPhotoBitmaps.size > 1 && photoPreviewIndex > 0) {
+                photoPreviewIndex--
+                refreshPhotoSheetIfLoaded()
             }
         }
         nextPageBtn.setOnClickListener {
-            val count = pdfRenderer?.pageCount ?: 0
-            if (pdfPageIndex + 1 < count) {
-                pdfPageIndex++
-                renderPdfPage()
+            val renderer = pdfRenderer
+            if (renderer != null) {
+                if (pdfPageIndex + 1 < renderer.pageCount) {
+                    pdfPageIndex++
+                    renderPdfPage()
+                }
+            } else if (originalPhotoBitmaps.size > 1 && photoPreviewIndex + 1 < originalPhotoBitmaps.size) {
+                photoPreviewIndex++
+                refreshPhotoSheetIfLoaded()
             }
+        }
+
+        previewImage.setOnClickListener {
+            val renderer = pdfRenderer ?: return@setOnClickListener
+            if (pdfPageIndex in selectedPdfPages) {
+                selectedPdfPages.remove(pdfPageIndex)
+            } else {
+                selectedPdfPages.add(pdfPageIndex)
+            }
+            updatePdfSelectionUi(renderer.pageCount)
         }
 
         findViewById<MaterialButton>(R.id.copiesMinusBtn).setOnClickListener {
@@ -233,6 +261,10 @@ class MainActivity : AppCompatActivity() {
             val types = MediaTypeOption.values()
             mediaTypeIndex = (mediaTypeIndex + 1) % types.size
             mediaTypeBtn.text = types[mediaTypeIndex].label
+        }
+        rotatePhotoBtn.setOnClickListener {
+            photoRotationDeg = (photoRotationDeg + 90) % 360
+            refreshPhotoSheetIfLoaded()
         }
         photoLayoutBtn.setOnClickListener {
             val layouts = PhotoLayoutOption.values()
@@ -430,27 +462,45 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadPdf(uri: Uri) {
         closePdf()
-        originalPhotoBitmap?.recycle()
-        originalPhotoBitmap = null
+        clearLoadedPhotos()
         photoLayoutRow.visibility = View.GONE
         try {
             val fd = contentResolver.openFileDescriptor(uri, "r") ?: return
             pdfFd = fd
             pdfRenderer = PdfRenderer(fd)
             pdfPageIndex = 0
+            val total = pdfRenderer?.pageCount ?: 1
+            selectedPdfPages.clear()
+            for (i in 0 until total) selectedPdfPages.add(i)
             pageRangeSpec = "All"
-            pageRangeBtn.text = "All"
             currentUri = uri
             currentMime = "application/pdf"
             currentText = null
             renderPdfPage()
-            val total = pdfRenderer?.pageCount ?: 1
             prevPageBtn.visibility = if (total > 1) View.VISIBLE else View.GONE
             nextPageBtn.visibility = if (total > 1) View.VISIBLE else View.GONE
             pageRangeRow.visibility = if (total > 1) View.VISIBLE else View.GONE
+            pageCheckBadge.visibility = View.VISIBLE
+            updatePdfSelectionUi(total)
             log("Loaded PDF ($total pages)")
         } catch (e: Exception) {
             log("PDF open error: ${e.message}")
+        }
+    }
+
+    private fun updatePdfSelectionUi(total: Int) {
+        val checked = pdfPageIndex in selectedPdfPages
+        if (checked) {
+            pageCheckBadge.text = "✓ Selected (tap to uncheck)"
+            pageCheckBadge.setTextColor(Color.parseColor("#22C55E"))
+        } else {
+            pageCheckBadge.text = "Tap to select"
+            pageCheckBadge.setTextColor(Color.parseColor("#94A3B8"))
+        }
+        pageRangeBtn.text = when {
+            selectedPdfPages.size == total -> "All ($total)"
+            selectedPdfPages.isEmpty() -> "None (0/$total)"
+            else -> "${selectedPdfPages.size} / $total selected"
         }
     }
 
@@ -465,53 +515,87 @@ class MainActivity : AppCompatActivity() {
         currentBitmap = bmp
         previewImage.setImageBitmap(bmp)
         updatePreviewColorFilter()
+        updatePdfSelectionUi(renderer.pageCount)
         docSummary.text = "PDF · Page ${pdfPageIndex + 1} / ${renderer.pageCount}"
     }
 
+    private fun clearLoadedPhotos() {
+        if (currentBitmap != null && currentBitmap !in originalPhotoBitmaps) {
+            currentBitmap?.recycle()
+        }
+        currentBitmap = null
+        originalPhotoBitmaps.forEach { it.recycle() }
+        originalPhotoBitmaps.clear()
+        photoPreviewIndex = 0
+        photoRotationDeg = 0
+    }
+
     private fun loadImage(uri: Uri) {
+        loadImages(listOf(uri))
+    }
+
+    private fun loadImages(uris: List<Uri>) {
         closePdf()
-        prevPageBtn.visibility = View.GONE
-        nextPageBtn.visibility = View.GONE
+        clearLoadedPhotos()
+        pageCheckBadge.visibility = View.GONE
         pageRangeRow.visibility = View.GONE
         try {
-            val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return
-            originalPhotoBitmap?.recycle()
-            originalPhotoBitmap = bmp
+            for (u in uris) {
+                contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it) }?.let {
+                    originalPhotoBitmaps.add(it)
+                }
+            }
+            if (originalPhotoBitmaps.isEmpty()) return
+            photoPreviewIndex = 0
+            photoRotationDeg = 0
             photoLayoutIndex = 0
             photoLayoutBtn.text = PhotoLayoutOption.FULL.label
             photoLayoutRow.visibility = View.VISIBLE
-            currentUri = uri
-            currentMime = contentResolver.getType(uri) ?: "image/jpeg"
+            prevPageBtn.visibility = if (originalPhotoBitmaps.size > 1) View.VISIBLE else View.GONE
+            nextPageBtn.visibility = if (originalPhotoBitmaps.size > 1) View.VISIBLE else View.GONE
+            currentUri = uris.first()
+            currentMime = contentResolver.getType(uris.first()) ?: "image/jpeg"
             currentText = null
             refreshPhotoSheetIfLoaded()
-            log("Loaded image (${bmp.width}×${bmp.height})")
+            log("Loaded ${originalPhotoBitmaps.size} image(s)")
         } catch (e: Exception) {
             log("Image open error: ${e.message}")
         }
     }
 
+    private fun rotatedPhoto(src: Bitmap): Bitmap {
+        if (photoRotationDeg == 0) return src
+        val m = Matrix().apply { postRotate(photoRotationDeg.toFloat()) }
+        return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+    }
+
     private fun refreshPhotoSheetIfLoaded() {
-        val src = originalPhotoBitmap ?: return
+        if (originalPhotoBitmaps.isEmpty()) return
         val layout = PhotoLayoutOption.values()[photoLayoutIndex]
         val page = PageSizeOption.values()[pageSizeIndex]
         if (layout == PhotoLayoutOption.FULL) {
-            if (currentBitmap != null && currentBitmap !== src) currentBitmap?.recycle()
-            currentBitmap = src
-            previewImage.setImageBitmap(src)
+            val base = originalPhotoBitmaps[photoPreviewIndex.coerceIn(0, originalPhotoBitmaps.lastIndex)]
+            val display = rotatedPhoto(base)
+            if (currentBitmap != null && currentBitmap !in originalPhotoBitmaps) currentBitmap?.recycle()
+            currentBitmap = display
+            previewImage.setImageBitmap(display)
             updatePreviewColorFilter()
-            docSummary.text = "Image · ${src.width}×${src.height}"
+            val multiInfo = if (originalPhotoBitmaps.size > 1) " (${photoPreviewIndex + 1}/${originalPhotoBitmaps.size})" else ""
+            docSummary.text = "Image$multiInfo · ${display.width}×${display.height}"
             return
         }
-        val (sheet, count) = buildPhotoSheetBitmap(src, page, layout)
-        if (currentBitmap != null && currentBitmap !== src) currentBitmap?.recycle()
+        val rotatedList = originalPhotoBitmaps.map { rotatedPhoto(it) }
+        val (sheet, count) = buildPhotoSheetBitmap(rotatedList, page, layout)
+        rotatedList.forEach { if (it !in originalPhotoBitmaps) it.recycle() }
+        if (currentBitmap != null && currentBitmap !in originalPhotoBitmaps) currentBitmap?.recycle()
         currentBitmap = sheet
         previewImage.setImageBitmap(sheet)
         updatePreviewColorFilter()
-        docSummary.text = "${layout.label} · $count photos on ${page.label}"
+        docSummary.text = "${layout.label} · $count photos (${originalPhotoBitmaps.size} img) on ${page.label}"
     }
 
     private fun buildPhotoSheetBitmap(
-        src: Bitmap,
+        sources: List<Bitmap>,
         page: PageSizeOption,
         layout: PhotoLayoutOption
     ): Pair<Bitmap, Int> {
@@ -538,23 +622,22 @@ class MainActivity : AppCompatActivity() {
             strokeWidth = 1.5f
         }
         val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-        // Center-crop source photo to match tile aspect ratio
         val tileAspect = tileW / tileH
-        val srcAspect = src.width.toFloat() / src.height.toFloat()
-        val srcRect = if (srcAspect > tileAspect) {
-            val cropW = (src.height * tileAspect).toInt()
-            val x0 = (src.width - cropW) / 2
-            Rect(x0, 0, x0 + cropW, src.height)
-        } else {
-            val cropH = (src.width / tileAspect).toInt()
-            val y0 = (src.height - cropH) / 2
-            Rect(0, y0, src.width, y0 + cropH)
-        }
 
         var count = 0
         for (r in 0 until rows) {
             for (c in 0 until cols) {
+                val src = sources[count % sources.size]
+                val srcAspect = src.width.toFloat() / src.height.toFloat()
+                val srcRect = if (srcAspect > tileAspect) {
+                    val cropW = (src.height * tileAspect).toInt()
+                    val x0 = (src.width - cropW) / 2
+                    Rect(x0, 0, x0 + cropW, src.height)
+                } else {
+                    val cropH = (src.width / tileAspect).toInt()
+                    val y0 = (src.height - cropH) / 2
+                    Rect(0, y0, src.width, y0 + cropH)
+                }
                 val left = startX + c * (tileW + gap)
                 val top = startY + r * (tileH + gap)
                 val dst = RectF(left, top, left + tileW, top + tileH)
@@ -568,23 +651,25 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPageRangeDialog() {
         val total = pdfRenderer?.pageCount ?: 1
-        val choices = arrayOf("All pages (1-$total)", "Current page (${pdfPageIndex + 1})", "Custom range (e.g. 1-3,5)")
+        val choices = arrayOf("Select all ($total)", "Current page (${pdfPageIndex + 1})", "Custom range (e.g. 1-3,5)")
         AlertDialog.Builder(this)
             .setTitle("Select PDF Pages")
             .setItems(choices) { _, which ->
                 when (which) {
                     0 -> {
-                        pageRangeSpec = "All"
-                        pageRangeBtn.text = "All"
+                        selectedPdfPages.clear()
+                        for (i in 0 until total) selectedPdfPages.add(i)
+                        updatePdfSelectionUi(total)
                     }
                     1 -> {
-                        pageRangeSpec = "${pdfPageIndex + 1}"
-                        pageRangeBtn.text = "Page ${pdfPageIndex + 1}"
+                        selectedPdfPages.clear()
+                        selectedPdfPages.add(pdfPageIndex)
+                        updatePdfSelectionUi(total)
                     }
                     2 -> {
                         val input = EditText(this).apply {
                             hint = "e.g. 1-3,5 (max $total)"
-                            setText(if (pageRangeSpec == "All") "1-$total" else pageRangeSpec)
+                            setText("1-$total")
                         }
                         AlertDialog.Builder(this)
                             .setTitle("Enter Page Numbers")
@@ -593,8 +678,9 @@ class MainActivity : AppCompatActivity() {
                                 val raw = input.text.toString().trim()
                                 val parsed = parsePageIndices(raw, total)
                                 if (parsed.isNotEmpty()) {
-                                    pageRangeSpec = raw
-                                    pageRangeBtn.text = raw
+                                    selectedPdfPages.clear()
+                                    selectedPdfPages.addAll(parsed)
+                                    updatePdfSelectionUi(total)
                                 } else {
                                     log("Invalid page range: $raw")
                                 }
@@ -732,7 +818,7 @@ class MainActivity : AppCompatActivity() {
                 val result = withContext(Dispatchers.IO) {
                 when (target.transport) {
                     PrinterTransport.WIFI_IPP -> {
-                        val useSheet = originalPhotoBitmap != null && photoLayoutIndex != 0
+                        val useSheet = originalPhotoBitmaps.isNotEmpty() && (photoLayoutIndex != 0 || photoRotationDeg != 0)
                         val payload = readOrEncodeBytes(if (useSheet) null else uri, bmp, currentMime)
                         IppClient.printIpp(
                             host = target.host ?: "",
@@ -769,8 +855,8 @@ class MainActivity : AppCompatActivity() {
                         if (target.isCanonUsb()) {
                             val renderer = pdfRenderer
                             if (currentMime == "application/pdf" && renderer != null) {
-                                val indices = parsePageIndices(pageRangeSpec, renderer.pageCount)
-                                if (indices.isEmpty()) error("No PDF pages selected")
+                                val indices = selectedPdfPages.sorted()
+                                if (indices.isEmpty()) error("No PDF pages selected. Tap preview to select a page.")
                                 var lastMsg = ""
                                 for ((step, idx) in indices.withIndex()) {
                                     val page = renderer.openPage(idx)
@@ -797,6 +883,29 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 }
                                 "Printed ${indices.size} page(s) (${options.mediaType.label}) · $lastMsg"
+                            } else if (originalPhotoBitmaps.size > 1 && photoLayoutIndex == 0) {
+                                var lastMsg = ""
+                                for (base in originalPhotoBitmaps) {
+                                    val rotated = rotatedPhoto(base)
+                                    try {
+                                        val prnFile = GutenprintBridge.renderBitmapToFile(
+                                            context = this@MainActivity,
+                                            bitmap = rotated,
+                                            driver = "bjc-PIXMA-G2000",
+                                            grayscale = options.grayscale,
+                                            pageSize = options.pageSize.gutenprintName,
+                                            mediaType = options.mediaType.gutenprintMatch
+                                        ).getOrThrow()
+                                        try {
+                                            lastMsg = UsbPrinterManager.sendFile(this@MainActivity, devName, prnFile, options.copies).getOrThrow()
+                                        } finally {
+                                            runCatching { prnFile.delete() }
+                                        }
+                                    } finally {
+                                        if (rotated !== base) rotated.recycle()
+                                    }
+                                }
+                                "Printed ${originalPhotoBitmaps.size} photo(s) · $lastMsg"
                             } else {
                                 val bmpToPrint = bmp ?: error("No image rendered for Canon G2000")
                                 val prnFile = GutenprintBridge.renderBitmapToFile(
