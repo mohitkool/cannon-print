@@ -26,7 +26,9 @@ object UsbPrinterManager {
                 id = "USB:${dev.deviceName}",
                 name = label,
                 transport = PrinterTransport.USB_OTG,
-                usbDeviceName = dev.deviceName
+                usbDeviceName = dev.deviceName,
+                usbVendorId = dev.vendorId,
+                usbProductId = dev.productId
             )
         }
     }
@@ -61,7 +63,7 @@ object UsbPrinterManager {
                     while (offset < data.size) {
                         val count = minOf(chunkSize, data.size - offset)
                         val chunk = data.copyOfRange(offset, offset + count)
-                        val written = conn.bulkTransfer(endpoint, chunk, count, 10_000)
+                        val written = conn.bulkTransfer(endpoint, chunk, count, 15_000)
                         if (written < 0) error("USB transfer failed at byte $offset")
                         offset += count
                     }
@@ -71,6 +73,35 @@ object UsbPrinterManager {
                 conn.close()
             }
             "Sent via USB OTG to $deviceName"
+        }
+
+    fun sendFile(context: Context, deviceName: String, file: java.io.File, copies: Int = 1): Result<String> =
+        runCatching {
+            val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+            val dev = manager.deviceList[deviceName] ?: error("USB printer disconnected")
+            if (!manager.hasPermission(dev)) error("USB permission not granted")
+
+            val (iface, endpoint) = findBulkOut(dev) ?: error("No bulk-OUT endpoint on USB printer")
+            val conn = manager.openDevice(dev) ?: error("Could not open USB printer")
+            try {
+                if (!conn.claimInterface(iface, true)) error("Failed to claim USB interface")
+                val buf = ByteArray(16 * 1024)
+                repeat(copies.coerceAtLeast(1)) {
+                    file.inputStream().use { input ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            val chunk = if (read == buf.size) buf else buf.copyOfRange(0, read)
+                            val written = conn.bulkTransfer(endpoint, chunk, read, 20_000)
+                            if (written < 0) error("USB transfer failed")
+                        }
+                    }
+                }
+            } finally {
+                runCatching { conn.releaseInterface(iface) }
+                conn.close()
+            }
+            "Printed via Canon USB OTG (${file.length() / 1024} KB)"
         }
 
     private fun isPrinterDevice(dev: UsbDevice): Boolean {

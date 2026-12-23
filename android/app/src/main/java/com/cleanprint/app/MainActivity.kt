@@ -538,16 +538,34 @@ class MainActivity : AppCompatActivity() {
                         }
                         EscPosPrinter.sendBluetooth(this@MainActivity, target.btAddress ?: "", payload, options.copies)
                     }
-                    PrinterTransport.USB_OTG -> {
+                    PrinterTransport.USB_OTG -> runCatching {
                         val devName = target.usbDeviceName ?: ""
-                        val payload = if (currentMime == "application/pdf" && uri != null) {
-                            contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Empty PDF")
-                        } else if (text != null) {
-                            EscPosPrinter.encodeText(text)
-                        } else {
-                            EscPosPrinter.encodeBitmapRaster(bmp!!, options.thermalWidthPx)
+                        if (!UsbPrinterManager.hasPermission(this@MainActivity, devName)) {
+                            error("USB permission not granted. Re-select USB printer and allow.")
                         }
-                        UsbPrinterManager.sendRaw(this@MainActivity, devName, payload, options.copies)
+                        if (target.isCanonUsb()) {
+                            val bmpToPrint = bmp ?: error("No image rendered for Canon G2000")
+                            val prnFile = GutenprintBridge.renderBitmapToFile(
+                                context = this@MainActivity,
+                                bitmap = bmpToPrint,
+                                driver = "bjc-PIXMA-G2000",
+                                grayscale = options.grayscale
+                            ).getOrThrow()
+                            try {
+                                UsbPrinterManager.sendFile(this@MainActivity, devName, prnFile, options.copies).getOrThrow()
+                            } finally {
+                                runCatching { prnFile.delete() }
+                            }
+                        } else {
+                            val payload = if (currentMime == "application/pdf" && uri != null) {
+                                contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Empty PDF")
+                            } else if (text != null) {
+                                EscPosPrinter.encodeText(text)
+                            } else {
+                                EscPosPrinter.encodeBitmapRaster(bmp!!, options.thermalWidthPx)
+                            }
+                            UsbPrinterManager.sendRaw(this@MainActivity, devName, payload, options.copies).getOrThrow()
+                        }
                     }
                     PrinterTransport.SYSTEM_PRINT -> Result.success("Delegated")
                 }

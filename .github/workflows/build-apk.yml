@@ -16,6 +16,53 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: 8.7
+
+      - name: Build Gutenprint (Canon G2000) for Android arm64-v8a
+        run: |
+          set -euo pipefail
+          NDK_DIR=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n 1)
+          echo "Using NDK: $NDK_DIR"
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          export AR="$TOOLCHAIN/llvm-ar"
+          export RANLIB="$TOOLCHAIN/llvm-ranlib"
+          export STRIP="$TOOLCHAIN/llvm-strip"
+
+          curl -fsSL -o "${{ runner.temp }}/gutenprint.tar.xz" \
+            "https://downloads.sourceforge.net/project/gimp-print/gutenprint-5.3/5.3.4/gutenprint-5.3.4.tar.xz"
+          mkdir -p "${{ runner.temp }}/gp"
+          tar -xf "${{ runner.temp }}/gutenprint.tar.xz" -C "${{ runner.temp }}/gp" --strip-components=1
+          cd "${{ runner.temp }}/gp"
+
+          ./configure \
+            --host=aarch64-linux-android \
+            --without-cups \
+            --without-gimp2 \
+            --without-foomatic \
+            --without-ghostscript \
+            --without-doc \
+            --disable-nls \
+            --disable-shared \
+            --enable-static \
+            CFLAGS="-O2 -fPIC -D_GNU_SOURCE"
+
+          make -C include -j"$(nproc)"
+          make -C src/main -j"$(nproc)"
+
+          OUT_JNI="${{ github.workspace }}/android/app/src/main/jniLibs/arm64-v8a"
+          OUT_XML="${{ github.workspace }}/android/app/src/main/assets/gutenprint/xml"
+          mkdir -p "$OUT_JNI" "$OUT_XML"
+          cp -r src/xml/* "$OUT_XML/"
+
+          "$CC" -shared -O2 -fPIC \
+            -I"${{ runner.temp }}/gp/include" \
+            "${{ github.workspace }}/android/app/src/main/cpp/gutenprint_bridge.c" \
+            "${{ runner.temp }}/gp/src/main/.libs/libgutenprint.a" \
+            -lm -lz -llog \
+            -o "$OUT_JNI/libgutenprint_bridge.so"
+          "$STRIP" "$OUT_JNI/libgutenprint_bridge.so"
+          ls -lh "$OUT_JNI/libgutenprint_bridge.so"
+
       - name: Generate Release Keystore
         run: |
           keytool -genkeypair -v \
@@ -25,6 +72,7 @@ jobs:
             -keypass cleanprint123 \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=CleanPrint, O=CleanPrint, C=US"
+
       - name: Build Signed Release APK
         working-directory: android
         env:
@@ -33,6 +81,7 @@ jobs:
           RELEASE_KEY_ALIAS: cleanprint
           RELEASE_KEY_PASSWORD: cleanprint123
         run: gradle assembleRelease --no-daemon --warning-mode summary
+
       - uses: actions/upload-artifact@v6
         with:
           name: cleanprint-release-apk

@@ -16,13 +16,17 @@ data class PrinterTarget(
     val port: Int = 631,
     val resourcePath: String = "/ipp/print",
     val btAddress: String? = null,
-    val usbDeviceName: String? = null
+    val usbDeviceName: String? = null,
+    val usbVendorId: Int = 0,
+    val usbProductId: Int = 0
 ) {
+    fun isCanonUsb(): Boolean = transport == PrinterTransport.USB_OTG && usbVendorId == 0x04A9
+
     fun subtitle(): String = when (transport) {
         PrinterTransport.WIFI_IPP -> "Wi-Fi IPP · $host:$port$resourcePath"
         PrinterTransport.WIFI_RAW_9100 -> "Wi-Fi Raw · $host:$port"
         PrinterTransport.BLUETOOTH_SPP -> "Bluetooth · $btAddress"
-        PrinterTransport.USB_OTG -> "USB OTG · $usbDeviceName"
+        PrinterTransport.USB_OTG -> if (usbVendorId == 0x04A9) "USB OTG · Canon PIXMA (Gutenprint)" else "USB OTG · $usbDeviceName"
         PrinterTransport.SYSTEM_PRINT -> "Android System Print Service"
     }
 }
