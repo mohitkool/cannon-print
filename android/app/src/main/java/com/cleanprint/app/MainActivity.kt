@@ -1,0 +1,551 @@
+package com.cleanprint.app
+
+import android.Manifest
+import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.hardware.usb.UsbManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.view.View
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import com.google.android.material.button.MaterialButton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+
+class MainActivity : AppCompatActivity() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    private lateinit var statusBadge: TextView
+    private lateinit var printerName: TextView
+    private lateinit var printerSub: TextView
+    private lateinit var previewImage: ImageView
+    private lateinit var docSummary: TextView
+    private lateinit var prevPageBtn: MaterialButton
+    private lateinit var nextPageBtn: MaterialButton
+    private lateinit var copiesText: TextView
+    private lateinit var paperWidthBtn: MaterialButton
+    private lateinit var logText: TextView
+
+    private lateinit var wifiDiscovery: WifiPrinterDiscovery
+    private var selectedPrinter: PrinterTarget? = null
+    private var currentUri: Uri? = null
+    private var currentMime: String = "application/octet-stream"
+    private var currentText: String? = null
+    private var currentBitmap: Bitmap? = null
+    private var pdfFd: ParcelFileDescriptor? = null
+    private var pdfRenderer: PdfRenderer? = null
+    private var pdfPageIndex = 0
+    private var copies = 1
+    private var thermalWidthPx = 384 // 58 mm default
+
+    private var pendingUsbDevice: String? = null
+
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == UsbPrinterManager.ACTION_USB_PERMISSION) {
+                val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                val name = pendingUsbDevice
+                pendingUsbDevice = null
+                if (granted && name != null) {
+                    log("USB permission granted. Tap Print Now.")
+                } else {
+                    log("USB permission denied.")
+                }
+            }
+        }
+    }
+
+    private val pdfPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) loadPdf(uri)
+    }
+
+    private val imagePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) loadImage(uri)
+    }
+
+    private val btPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants.values.all { it }) {
+            ensureBluetoothOnThenPick()
+        } else {
+            log("Bluetooth permission denied.")
+        }
+    }
+
+    private val btEnableLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK && EscPosPrinter.isEnabled(this)) {
+            showBluetoothPicker()
+        } else {
+            log("Bluetooth is off.")
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        statusBadge = findViewById(R.id.statusBadge)
+        printerName = findViewById(R.id.printerName)
+        printerSub = findViewById(R.id.printerSub)
+        previewImage = findViewById(R.id.previewImage)
+        docSummary = findViewById(R.id.docSummary)
+        prevPageBtn = findViewById(R.id.prevPageBtn)
+        nextPageBtn = findViewById(R.id.nextPageBtn)
+        copiesText = findViewById(R.id.copiesText)
+        paperWidthBtn = findViewById(R.id.paperWidthBtn)
+        logText = findViewById(R.id.logText)
+
+        wifiDiscovery = WifiPrinterDiscovery(this) { list ->
+            lastWifiPrinters = list
+            wifiAdapter?.let { ad ->
+                ad.clear()
+                if (list.isEmpty()) ad.add("Scanning local Wi-Fi (mDNS)...")
+                else ad.addAll(list.map { "${it.name}\n${it.subtitle()}" })
+                ad.notifyDataSetChanged()
+            }
+        }
+
+        val filter = IntentFilter(UsbPrinterManager.ACTION_USB_PERMISSION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(usbReceiver, filter)
+        }
+
+        findViewById<MaterialButton>(R.id.scanWifiBtn).setOnClickListener { showWifiPicker() }
+        findViewById<MaterialButton>(R.id.scanBtBtn).setOnClickListener { ensureBtPermissionsAndPick() }
+        findViewById<MaterialButton>(R.id.scanUsbBtn).setOnClickListener { showUsbPicker() }
+        findViewById<MaterialButton>(R.id.manualIpBtn).setOnClickListener { showManualIpDialog() }
+        findViewById<MaterialButton>(R.id.useSystemBtn).setOnClickListener {
+            selectPrinter(
+                PrinterTarget(
+                    id = "SYSTEM",
+                    name = "System Print",
+                    transport = PrinterTransport.SYSTEM_PRINT
+                )
+            )
+        }
+
+        findViewById<MaterialButton>(R.id.pickPdfBtn).setOnClickListener {
+            pdfPicker.launch(arrayOf("application/pdf"))
+        }
+        findViewById<MaterialButton>(R.id.pickImageBtn).setOnClickListener {
+            imagePicker.launch(arrayOf("image/*"))
+        }
+        findViewById<MaterialButton>(R.id.typeTextBtn).setOnClickListener { showTextDialog() }
+
+        prevPageBtn.setOnClickListener {
+            if (pdfPageIndex > 0) {
+                pdfPageIndex--
+                renderPdfPage()
+            }
+        }
+        nextPageBtn.setOnClickListener {
+            val count = pdfRenderer?.pageCount ?: 0
+            if (pdfPageIndex + 1 < count) {
+                pdfPageIndex++
+                renderPdfPage()
+            }
+        }
+
+        findViewById<MaterialButton>(R.id.copiesMinusBtn).setOnClickListener {
+            copies = (copies - 1).coerceAtLeast(1)
+            copiesText.text = copies.toString()
+        }
+        findViewById<MaterialButton>(R.id.copiesPlusBtn).setOnClickListener {
+            copies = (copies + 1).coerceAtMost(99)
+            copiesText.text = copies.toString()
+        }
+        paperWidthBtn.setOnClickListener {
+            thermalWidthPx = if (thermalWidthPx == 384) 576 else 384
+            paperWidthBtn.text = if (thermalWidthPx == 384) "58 mm" else "80 mm"
+        }
+
+        findViewById<MaterialButton>(R.id.printBtn).setOnClickListener { startPrint() }
+
+        handleIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        intent ?: return
+        val action = intent.action ?: return
+        val mime = intent.type ?: ""
+        when (action) {
+            Intent.ACTION_SEND -> {
+                if (mime == "text/plain") {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    if (!sharedText.isNullOrBlank()) loadText(sharedText)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                    }
+                    if (uri != null) {
+                        if (mime.startsWith("image/")) loadImage(uri) else loadPdf(uri)
+                    }
+                }
+            }
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data ?: return
+                if (mime.startsWith("image/")) loadImage(uri) else loadPdf(uri)
+            }
+        }
+    }
+
+    private var lastWifiPrinters: List<PrinterTarget> = emptyList()
+    private var wifiAdapter: ArrayAdapter<String>? = null
+
+    private fun showWifiPicker() {
+        val adapter = ArrayAdapter<String>(this, android.R.layout.simple_list_item_1).apply {
+            add("Scanning local Wi-Fi (mDNS)...")
+        }
+        wifiAdapter = adapter
+        AlertDialog.Builder(this)
+            .setTitle("Select Wi-Fi Printer")
+            .setAdapter(adapter) { _, which ->
+                lastWifiPrinters.getOrNull(which)?.let { selectPrinter(it) }
+            }
+            .setNeutralButton("Add IP") { _, _ -> showManualIpDialog() }
+            .setNegativeButton("Cancel") { _, _ -> wifiDiscovery.stop() }
+            .setOnDismissListener { wifiDiscovery.stop() }
+            .show()
+        wifiDiscovery.start()
+    }
+
+    private fun showManualIpDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+        }
+        val ipInput = EditText(this).apply { hint = "Printer IP (e.g. 192.168.1.50)" }
+        val portInput = EditText(this).apply {
+            hint = "Port (631 for IPP, 9100 for Raw)"
+            setText("631")
+        }
+        box.addView(ipInput)
+        box.addView(portInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("Add LAN / Wi-Fi Printer")
+            .setView(box)
+            .setPositiveButton("Use IPP / Raw") { _, _ ->
+                val host = ipInput.text.toString().trim()
+                val port = portInput.text.toString().trim().toIntOrNull() ?: 631
+                if (host.isEmpty()) return@setPositiveButton
+                val transport = if (port == 9100) PrinterTransport.WIFI_RAW_9100 else PrinterTransport.WIFI_IPP
+                selectPrinter(
+                    PrinterTarget(
+                        id = "${transport.name}:$host:$port",
+                        name = "Printer $host",
+                        transport = transport,
+                        host = host,
+                        port = port
+                    )
+                )
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun ensureBtPermissionsAndPick() {
+        val needed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        val missing = needed.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) ensureBluetoothOnThenPick()
+        else btPermLauncher.launch(missing.toTypedArray())
+    }
+
+    private fun ensureBluetoothOnThenPick() {
+        if (!EscPosPrinter.hasHardware(this)) {
+            log("No Bluetooth hardware.")
+            return
+        }
+        if (EscPosPrinter.isEnabled(this)) {
+            showBluetoothPicker()
+        } else {
+            log("Requesting Bluetooth enable...")
+            btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        }
+    }
+
+    private fun showBluetoothPicker() {
+        val devices = EscPosPrinter.listPairedPrinters(this)
+        if (devices.isEmpty()) {
+            log("No paired Bluetooth printers. Pair printer in Android Settings first.")
+            return
+        }
+        val labels = devices.map { "${it.name}\n${it.btAddress}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Select Paired Bluetooth Printer")
+            .setItems(labels) { _, which -> selectPrinter(devices[which]) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showUsbPicker() {
+        val devices = UsbPrinterManager.listUsbPrinters(this)
+        if (devices.isEmpty()) {
+            log("No USB printer detected via OTG.")
+            return
+        }
+        val labels = devices.map { "${it.name}\n${it.usbDeviceName}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Select USB Printer")
+            .setItems(labels) { _, which ->
+                val target = devices[which]
+                val devName = target.usbDeviceName
+                if (devName != null && !UsbPrinterManager.hasPermission(this, devName)) {
+                    pendingUsbDevice = devName
+                    UsbPrinterManager.requestPermission(this, devName)
+                }
+                selectPrinter(target)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun selectPrinter(target: PrinterTarget) {
+        selectedPrinter = target
+        printerName.text = target.name
+        printerSub.text = target.subtitle()
+        statusBadge.text = "Selected"
+        log("Selected: ${target.name} (${target.subtitle()})")
+    }
+
+    private fun loadPdf(uri: Uri) {
+        closePdf()
+        try {
+            val fd = contentResolver.openFileDescriptor(uri, "r") ?: return
+            pdfFd = fd
+            pdfRenderer = PdfRenderer(fd)
+            pdfPageIndex = 0
+            currentUri = uri
+            currentMime = "application/pdf"
+            currentText = null
+            renderPdfPage()
+            val total = pdfRenderer?.pageCount ?: 1
+            prevPageBtn.visibility = if (total > 1) View.VISIBLE else View.GONE
+            nextPageBtn.visibility = if (total > 1) View.VISIBLE else View.GONE
+            log("Loaded PDF ($total pages)")
+        } catch (e: Exception) {
+            log("PDF open error: ${e.message}")
+        }
+    }
+
+    private fun renderPdfPage() {
+        val renderer = pdfRenderer ?: return
+        val page = renderer.openPage(pdfPageIndex)
+        val bmp = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
+        Canvas(bmp).drawColor(Color.WHITE)
+        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+        page.close()
+        currentBitmap?.recycle()
+        currentBitmap = bmp
+        previewImage.setImageBitmap(bmp)
+        docSummary.text = "PDF · Page ${pdfPageIndex + 1} / ${renderer.pageCount}"
+    }
+
+    private fun loadImage(uri: Uri) {
+        closePdf()
+        prevPageBtn.visibility = View.GONE
+        nextPageBtn.visibility = View.GONE
+        try {
+            val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return
+            currentBitmap?.recycle()
+            currentBitmap = bmp
+            currentUri = uri
+            currentMime = contentResolver.getType(uri) ?: "image/jpeg"
+            currentText = null
+            previewImage.setImageBitmap(bmp)
+            docSummary.text = "Image · ${bmp.width}×${bmp.height}"
+            log("Loaded image (${bmp.width}×${bmp.height})")
+        } catch (e: Exception) {
+            log("Image open error: ${e.message}")
+        }
+    }
+
+    private fun showTextDialog() {
+        val input = EditText(this).apply {
+            hint = "Enter receipt or note text..."
+            minLines = 4
+            setText(currentText ?: "")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Print Text")
+            .setView(input)
+            .setPositiveButton("Load") { _, _ ->
+                val text = input.text.toString()
+                if (text.isNotBlank()) loadText(text)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun loadText(text: String) {
+        closePdf()
+        prevPageBtn.visibility = View.GONE
+        nextPageBtn.visibility = View.GONE
+        currentUri = null
+        currentMime = "text/plain"
+        currentText = text
+        val bmp = SystemPrintHelper.renderTextToBitmap(text)
+        currentBitmap?.recycle()
+        currentBitmap = bmp
+        previewImage.setImageBitmap(bmp)
+        docSummary.text = "Text · ${text.lines().size} lines"
+        log("Loaded text (${text.length} chars)")
+    }
+
+    private fun startPrint() {
+        val target = selectedPrinter ?: run {
+            log("Select a printer first.")
+            return
+        }
+        val bmp = currentBitmap
+        val uri = currentUri
+        val text = currentText
+        if (bmp == null && uri == null && text == null) {
+            log("Load a PDF, photo, or text first.")
+            return
+        }
+
+        if (target.transport == PrinterTransport.SYSTEM_PRINT) {
+            if (currentMime == "application/pdf" && uri != null) {
+                SystemPrintHelper.printRawPdf(this, uri, "CleanPrint")
+            } else if (bmp != null) {
+                SystemPrintHelper.printBitmap(this, bmp, "CleanPrint")
+            }
+            log("Opened Android System Print.")
+            return
+        }
+
+        statusBadge.text = "Printing..."
+        val options = PrintJobOptions(copies = copies, thermalWidthPx = thermalWidthPx)
+
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                when (target.transport) {
+                    PrinterTransport.WIFI_IPP -> {
+                        val payload = readOrEncodeBytes(uri, bmp, currentMime)
+                        IppClient.printIpp(
+                            host = target.host ?: "",
+                            port = target.port,
+                            resourcePath = target.resourcePath,
+                            mimeType = if (currentMime == "text/plain") "image/jpeg" else currentMime,
+                            documentBytes = payload,
+                            options = options
+                        )
+                    }
+                    PrinterTransport.WIFI_RAW_9100 -> {
+                        val payload = if (currentMime == "application/pdf" && uri != null) {
+                            contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Empty PDF")
+                        } else if (text != null) {
+                            EscPosPrinter.encodeText(text)
+                        } else {
+                            EscPosPrinter.encodeBitmapRaster(bmp!!, options.thermalWidthPx)
+                        }
+                        IppClient.printRaw9100(target.host ?: "", target.port, payload, options.copies)
+                    }
+                    PrinterTransport.BLUETOOTH_SPP -> {
+                        val payload = if (text != null) {
+                            EscPosPrinter.encodeText(text)
+                        } else {
+                            EscPosPrinter.encodeBitmapRaster(bmp!!, options.thermalWidthPx)
+                        }
+                        EscPosPrinter.sendBluetooth(this@MainActivity, target.btAddress ?: "", payload, options.copies)
+                    }
+                    PrinterTransport.USB_OTG -> {
+                        val devName = target.usbDeviceName ?: ""
+                        val payload = if (currentMime == "application/pdf" && uri != null) {
+                            contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Empty PDF")
+                        } else if (text != null) {
+                            EscPosPrinter.encodeText(text)
+                        } else {
+                            EscPosPrinter.encodeBitmapRaster(bmp!!, options.thermalWidthPx)
+                        }
+                        UsbPrinterManager.sendRaw(this@MainActivity, devName, payload, options.copies)
+                    }
+                    PrinterTransport.SYSTEM_PRINT -> Result.success("Delegated")
+                }
+            }
+            result.onSuccess { msg ->
+                statusBadge.text = "Done"
+                log(msg)
+            }.onFailure { err ->
+                statusBadge.text = "Error"
+                log("Print failed: ${err.message}")
+            }
+        }
+    }
+
+    private fun readOrEncodeBytes(uri: Uri?, bmp: Bitmap?, mime: String): ByteArray {
+        if (mime != "text/plain" && uri != null) {
+            contentResolver.openInputStream(uri)?.use { return it.readBytes() }
+        }
+        val b = bmp ?: error("No printable data")
+        val baos = ByteArrayOutputStream()
+        b.compress(Bitmap.CompressFormat.JPEG, 92, baos)
+        return baos.toByteArray()
+    }
+
+    private fun closePdf() {
+        runCatching { pdfRenderer?.close() }
+        runCatching { pdfFd?.close() }
+        pdfRenderer = null
+        pdfFd = null
+    }
+
+    private fun log(msg: String) {
+        logText.text = msg
+    }
+
+    override fun onDestroy() {
+        wifiDiscovery.stop()
+        runCatching { unregisterReceiver(usbReceiver) }
+        closePdf()
+        currentBitmap?.recycle()
+        scope.cancel()
+        super.onDestroy()
+    }
+}

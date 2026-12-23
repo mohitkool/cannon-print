@@ -1,0 +1,99 @@
+package com.cleanprint.app
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbEndpoint
+import android.hardware.usb.UsbInterface
+import android.hardware.usb.UsbManager
+import android.os.Build
+
+/**
+ * USB OTG printer class (0x07) raw bulk-OUT transfer helper.
+ */
+object UsbPrinterManager {
+    const val ACTION_USB_PERMISSION = "com.cleanprint.app.USB_PERMISSION"
+
+    fun listUsbPrinters(context: Context): List<PrinterTarget> {
+        val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+        return manager.deviceList.values.filter { isPrinterDevice(it) }.map { dev ->
+            val label = listOfNotNull(dev.manufacturerName, dev.productName)
+                .joinToString(" ")
+                .ifBlank { "USB Printer (${dev.vendorId}:${dev.productId})" }
+            PrinterTarget(
+                id = "USB:${dev.deviceName}",
+                name = label,
+                transport = PrinterTransport.USB_OTG,
+                usbDeviceName = dev.deviceName
+            )
+        }
+    }
+
+    fun hasPermission(context: Context, deviceName: String): Boolean {
+        val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+        val dev = manager.deviceList[deviceName] ?: return false
+        return manager.hasPermission(dev)
+    }
+
+    fun requestPermission(context: Context, deviceName: String) {
+        val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+        val dev = manager.deviceList[deviceName] ?: return
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val pi = PendingIntent.getBroadcast(context, 0, Intent(ACTION_USB_PERMISSION).setPackage(context.packageName), flags)
+        manager.requestPermission(dev, pi)
+    }
+
+    fun sendRaw(context: Context, deviceName: String, data: ByteArray, copies: Int = 1): Result<String> =
+        runCatching {
+            val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+            val dev = manager.deviceList[deviceName] ?: error("USB printer disconnected")
+            if (!manager.hasPermission(dev)) error("USB permission not granted")
+
+            val (iface, endpoint) = findBulkOut(dev) ?: error("No bulk-OUT endpoint on USB printer")
+            val conn = manager.openDevice(dev) ?: error("Could not open USB printer")
+            try {
+                if (!conn.claimInterface(iface, true)) error("Failed to claim USB interface")
+                repeat(copies.coerceAtLeast(1)) {
+                    var offset = 0
+                    val chunkSize = 16 * 1024
+                    while (offset < data.size) {
+                        val count = minOf(chunkSize, data.size - offset)
+                        val chunk = data.copyOfRange(offset, offset + count)
+                        val written = conn.bulkTransfer(endpoint, chunk, count, 10_000)
+                        if (written < 0) error("USB transfer failed at byte $offset")
+                        offset += count
+                    }
+                }
+            } finally {
+                runCatching { conn.releaseInterface(iface) }
+                conn.close()
+            }
+            "Sent via USB OTG to $deviceName"
+        }
+
+    private fun isPrinterDevice(dev: UsbDevice): Boolean {
+        if (dev.deviceClass == UsbConstants.USB_CLASS_PRINTER) return true
+        for (i in 0 until dev.interfaceCount) {
+            if (dev.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_PRINTER) return true
+        }
+        return false
+    }
+
+    private fun findBulkOut(dev: UsbDevice): Pair<UsbInterface, UsbEndpoint>? {
+        for (i in 0 until dev.interfaceCount) {
+            val iface = dev.getInterface(i)
+            if (iface.interfaceClass != UsbConstants.USB_CLASS_PRINTER && dev.deviceClass != UsbConstants.USB_CLASS_PRINTER) {
+                continue
+            }
+            for (e in 0 until iface.endpointCount) {
+                val ep = iface.getEndpoint(e)
+                if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && ep.direction == UsbConstants.USB_DIR_OUT) {
+                    return iface to ep
+                }
+            }
+        }
+        return null
+    }
+}
