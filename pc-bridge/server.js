@@ -8,7 +8,6 @@ const { execFile } = require('child_process');
 
 const PORT = 631;
 const PRINTER_NAME = process.env.PRINTER_NAME || 'Canon G2000 series Printer';
-const DEBUG_LOG_PATH = path.join(__dirname, 'mobile-debug.log');
 
 function mapMediaToPaper(media) {
   const m = String(media || '').toLowerCase();
@@ -89,20 +88,6 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && req.url === '/') {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(`CleanPrint PC Bridge ready -> ${PRINTER_NAME}\nIPP endpoint: http://<PC-IP>:${PORT}/ipp/print\n`);
-    return;
-  }
-
-  if (req.method === 'POST' && req.url === '/debug-log') {
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
-      const text = Buffer.concat(chunks).toString('utf8').trim();
-      const line = `[${new Date().toISOString()}] ${text}\n`;
-      fs.appendFile(DEBUG_LOG_PATH, line, () => {});
-      console.log(`[MOBILE] ${text}`);
-      res.writeHead(200, { 'Content-Type': 'text/plain' });
-      res.end('ok');
-    });
     return;
   }
 
