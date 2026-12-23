@@ -32,6 +32,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +41,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : AppCompatActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -211,6 +215,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<MaterialButton>(R.id.printBtn).setOnClickListener { startPrint() }
+        findViewById<MaterialButton>(R.id.updateBtn).setOnClickListener { downloadAndInstallOta() }
 
         handleIncomingIntent(intent)
     }
@@ -614,6 +619,43 @@ class MainActivity : AppCompatActivity() {
 
     private fun log(msg: String) {
         logText.text = msg
+    }
+
+    private fun downloadAndInstallOta() {
+        val apkUrl = "https://github.com/mohitkool/cannon-print/releases/download/latest/CleanPrint-release.apk"
+        statusBadge.text = "Updating..."
+        log("Downloading latest APK...")
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = true
+                        connectTimeout = 10000
+                        readTimeout = 60000
+                    }
+                    val code = conn.responseCode
+                    if (code !in 200..299) error("HTTP $code")
+                    val outFile = File(cacheDir, "CleanPrint-update.apk")
+                    conn.inputStream.use { input ->
+                        outFile.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    outFile
+                }
+            }
+            res.onSuccess { file ->
+                statusBadge.text = "Install"
+                log("Downloaded ${(file.length() / 1024)} KB. Opening installer...")
+                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", file)
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(installIntent)
+            }.onFailure { err ->
+                statusBadge.text = "Error"
+                log("OTA failed: ${err.message}")
+            }
+        }
     }
 
     override fun onDestroy() {

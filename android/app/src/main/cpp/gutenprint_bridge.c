@@ -58,6 +58,55 @@ static void err_to_log(void *ctx, const char *buf, size_t bytes) {
     }
 }
 
+static void fill_mandatory_defaults(stp_vars_t *v) {
+    stp_parameter_list_t params = stp_get_parameter_list(v);
+    int count = stp_parameter_list_count(params);
+    for (int i = 0; i < count; i++) {
+        const stp_parameter_t *p = stp_parameter_list_param(params, i);
+        stp_parameter_t desc;
+        stp_describe_parameter(v, p->name, &desc);
+        if (desc.is_active && desc.is_mandatory) {
+            switch (desc.p_type) {
+                case STP_PARAMETER_TYPE_STRING_LIST:
+                    if (!stp_check_string_parameter(v, p->name, STP_PARAMETER_ACTIVE)) {
+                        const char *def = desc.deflt.str;
+                        if ((!def || !def[0]) && desc.bounds.str && stp_string_list_count(desc.bounds.str) > 0) {
+                            def = stp_string_list_param(desc.bounds.str, 0)->name;
+                        }
+                        if (def && def[0]) {
+                            stp_set_string_parameter(v, p->name, def);
+                        }
+                    }
+                    break;
+                case STP_PARAMETER_TYPE_DOUBLE:
+                    if (!stp_check_float_parameter(v, p->name, STP_PARAMETER_ACTIVE)) {
+                        stp_set_float_parameter(v, p->name, desc.deflt.dbl);
+                    }
+                    break;
+                case STP_PARAMETER_TYPE_INT:
+                    if (!stp_check_int_parameter(v, p->name, STP_PARAMETER_ACTIVE)) {
+                        stp_set_int_parameter(v, p->name, desc.deflt.integer);
+                    }
+                    break;
+                case STP_PARAMETER_TYPE_DIMENSION:
+                    if (!stp_check_dimension_parameter(v, p->name, STP_PARAMETER_ACTIVE)) {
+                        stp_set_dimension_parameter(v, p->name, desc.deflt.dimension);
+                    }
+                    break;
+                case STP_PARAMETER_TYPE_BOOLEAN:
+                    if (!stp_check_boolean_parameter(v, p->name, STP_PARAMETER_ACTIVE)) {
+                        stp_set_boolean_parameter(v, p->name, desc.deflt.boolean);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        stp_parameter_description_destroy(&desc);
+    }
+    stp_parameter_list_destroy(params);
+}
+
 JNIEXPORT jint JNICALL
 Java_com_cleanprint_app_GutenprintBridge_nativeInit(JNIEnv *env, jclass clazz, jstring jXmlDir) {
     (void)clazz;
@@ -139,6 +188,10 @@ Java_com_cleanprint_app_GutenprintBridge_nativeRenderToFile(
     stp_set_string_parameter(v, "PrintingMode", grayscale ? "BW" : "Color");
     stp_set_string_parameter(v, "InputImageType", "RGB");
     stp_set_string_parameter(v, "ChannelBitDepth", "8");
+
+    // Populate all mandatory driver defaults (MediaType, InputSlot, Resolution, DitherAlgorithm, etc.)
+    fill_mandatory_defaults(v);
+    fill_mandatory_defaults(v);
 
     stp_dimension_t left = 0.0, top = 0.0, right = 0.0, bottom = 0.0;
     stp_get_imageable_area(v, &left, &right, &bottom, &top);

@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   push:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -63,26 +66,25 @@ jobs:
           "$STRIP" "$OUT_JNI/libgutenprint_bridge.so"
           ls -lh "$OUT_JNI/libgutenprint_bridge.so"
 
-      - name: Generate Release Keystore
-        run: |
-          keytool -genkeypair -v \
-            -keystore "${{ runner.temp }}/release.jks" \
-            -storepass cleanprint123 \
-            -alias cleanprint \
-            -keypass cleanprint123 \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=CleanPrint, O=CleanPrint, C=US"
-
       - name: Build Signed Release APK
         working-directory: android
         env:
-          RELEASE_KEYSTORE: ${{ runner.temp }}/release.jks
+          RELEASE_KEYSTORE: ${{ github.workspace }}/android/app/cleanprint-ota.jks
           RELEASE_KEYSTORE_PASSWORD: cleanprint123
           RELEASE_KEY_ALIAS: cleanprint
           RELEASE_KEY_PASSWORD: cleanprint123
-        run: gradle assembleRelease --no-daemon --warning-mode summary
+        run: |
+          gradle assembleRelease --no-daemon --warning-mode summary
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/CleanPrint-release.apk
 
       - uses: actions/upload-artifact@v6
         with:
           name: cleanprint-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Publish OTA Release APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: CleanPrint Latest Build
+          files: android/app/build/outputs/apk/release/CleanPrint-release.apk
